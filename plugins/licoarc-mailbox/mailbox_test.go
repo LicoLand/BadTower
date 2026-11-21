@@ -1697,6 +1697,43 @@ func TestAbortedMidFrameWriteDropsTransport(t *testing.T) {
 	<-conn.closed
 }
 
+// A write queued behind a frame that only partially reached the wire —
+// a reply or Pong unblocked the moment the failed frame releases the
+// write lock, before the session initiates Close — must be refused
+// under that same lock instead of appending bytes to the torn stream.
+func TestQueuedWriteAfterPartialFrameIsRejected(t *testing.T) {
+	conn := newGatedNetConn(0, 2, errors.New("i/o timeout")) // head went, payload did not
+	c := &wsConn{conn: conn}
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- c.writeFrame(0x2, []byte{0xa1, 0x00}) }()
+	<-conn.started // the frame write holds the write lock inside Write
+
+	// The queued write can only acquire the lock after the failed frame
+	// releases it — still ahead of Close — so it must observe the
+	// desync latch and never reach the transport.
+	queuedDone := make(chan error, 1)
+	go func() { queuedDone <- c.writeFrame(0xa, []byte{0x01}) }()
+	close(conn.release)
+	if err := <-writeDone; err == nil {
+		t.Fatal("aborted frame write reported success")
+	}
+	if err := <-queuedDone; !errors.Is(err, errWSDesynced) {
+		t.Fatalf("queued write after partial frame: %v", err)
+	}
+	if n := len(conn.writes); n != 1 {
+		t.Fatalf("queued write appended to a torn stream: %d writes", n)
+	}
+
+	// Close still drops the desynced transport outright.
+	if err := c.Close(closeMalformed); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if n := len(conn.writes); n != 1 {
+		t.Fatalf("close frame appended behind a partial frame: %d writes", n)
+	}
+	<-conn.closed
+}
+
 // net.Conn may report the full byte count together with an error; the
 // frame then reached the wire complete, so the stream stayed in sync and
 // Close must still send the close frame even though the write returned

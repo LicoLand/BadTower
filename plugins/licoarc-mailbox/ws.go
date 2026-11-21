@@ -24,6 +24,10 @@ var errWSProtocol = errors.New("websocket: protocol violation")
 // errWSClosed refuses new data writes once closure has begun.
 var errWSClosed = errors.New("websocket: closed")
 
+// errWSDesynced refuses writes after a partial frame left the wire
+// position unknown; more bytes would only corrupt the stream further.
+var errWSDesynced = errors.New("websocket: stream desynchronized")
+
 // closeWriteGrace bounds the best-effort close frame send before the
 // transport drops; a stalled peer cannot hold the socket open past it.
 const closeWriteGrace = 100 * time.Millisecond
@@ -98,8 +102,9 @@ type wsConn struct {
 	wmu     sync.Mutex
 	closing atomic.Bool
 	// desynced records a frame write interrupted mid-frame (guarded by
-	// wmu): the wire state is unknown, so Close drops the transport
-	// outright instead of appending a close frame behind partial bytes.
+	// wmu): the wire state is unknown, so queued writes are refused and
+	// Close drops the transport outright instead of appending a close
+	// frame behind partial bytes.
 	desynced bool
 }
 
@@ -251,11 +256,15 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	frame := append(head, payload...)
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	// The closure gate is rechecked under the write lock so a write
-	// already queued behind an in-flight frame can never reach the
-	// transport after closure begins.
+	// The closure gate and the desync latch are rechecked under the
+	// write lock so a write already queued behind an in-flight frame
+	// can never reach the transport after closure begins or append
+	// bytes to a torn partial frame.
 	if c.closing.Load() {
 		return errWSClosed
+	}
+	if c.desynced {
+		return errWSDesynced
 	}
 	if n, err := c.conn.Write(frame); err != nil {
 		// A write that failed before its first byte — for example one
