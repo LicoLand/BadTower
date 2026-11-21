@@ -1555,11 +1555,13 @@ func TestClosedSessionInterruptsPendingCapacityPoll(t *testing.T) {
 	}
 }
 
-// gatedNetConn stubs net.Conn for wsConn write-path tests: the first Write
-// reports it started, blocks until release closes, then returns the
-// scripted result; later writes record their payload and succeed.
+// gatedNetConn stubs net.Conn for wsConn write-path tests: every Write
+// records its payload; the gateAt-th Write (0-based) also reports it
+// started, blocks until release closes, then returns the scripted
+// result, while every other Write succeeds in full.
 type gatedNetConn struct {
-	first    atomic.Bool
+	calls    atomic.Int32
+	gateAt   int32
 	started  chan struct{}
 	release  chan struct{}
 	n        int
@@ -1569,8 +1571,9 @@ type gatedNetConn struct {
 	closed   chan struct{}
 }
 
-func newGatedNetConn(n int, err error) *gatedNetConn {
-	c := &gatedNetConn{
+func newGatedNetConn(gateAt int32, n int, err error) *gatedNetConn {
+	return &gatedNetConn{
+		gateAt:   gateAt,
 		started:  make(chan struct{}, 1),
 		release:  make(chan struct{}),
 		n:        n,
@@ -1579,20 +1582,18 @@ func newGatedNetConn(n int, err error) *gatedNetConn {
 		deadline: make(chan struct{}, 8),
 		closed:   make(chan struct{}, 1),
 	}
-	c.first.Store(true)
-	return c
 }
 
 func (c *gatedNetConn) Read([]byte) (int, error) { return 0, io.EOF }
 
 func (c *gatedNetConn) Write(p []byte) (int, error) {
-	if c.first.CompareAndSwap(true, false) {
-		c.started <- struct{}{}
-		<-c.release
-		return c.n, c.err
-	}
 	c.writes <- append([]byte(nil), p...)
-	return len(p), nil
+	if c.calls.Add(1)-1 != c.gateAt {
+		return len(p), nil
+	}
+	c.started <- struct{}{}
+	<-c.release
+	return c.n, c.err
 }
 
 func (c *gatedNetConn) Close() error {
@@ -1617,7 +1618,7 @@ func (c *gatedNetConn) SetWriteDeadline(time.Time) error {
 // wire, so the stream is still in sync and the close frame must go out
 // instead of the transport dropping silently.
 func TestAbortedZeroByteWriteStillSendsCloseFrame(t *testing.T) {
-	conn := newGatedNetConn(0, errors.New("i/o timeout"))
+	conn := newGatedNetConn(0, 0, errors.New("i/o timeout"))
 	c := &wsConn{conn: conn}
 	writeDone := make(chan error, 1)
 	go func() { writeDone <- c.writeFrame(0x2, []byte{0xa1, 0x00}) }()
@@ -1632,6 +1633,7 @@ func TestAbortedZeroByteWriteStillSendsCloseFrame(t *testing.T) {
 	if err := <-closeDone; err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	<-conn.writes // the aborted frame's payload attempt
 	select {
 	case w := <-conn.writes:
 		if want := []byte{0x88, 0x02, 0x03, 0xea}; !bytes.Equal(w, want) {
@@ -1639,6 +1641,89 @@ func TestAbortedZeroByteWriteStillSendsCloseFrame(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("zero-byte write failure suppressed the close frame")
+	}
+	<-conn.closed
+}
+
+// Each frame leaves in one transport operation, so the deadline Close
+// expires can never tear a frame between its header and payload: a data
+// frame and an empty control frame each reach the conn as a single
+// write.
+func TestFrameWritesAreSingleTransportOperations(t *testing.T) {
+	conn := newGatedNetConn(-1, 0, nil)
+	c := &wsConn{conn: conn}
+	if err := c.writeFrame(0x2, []byte{0xa1, 0x00}); err != nil {
+		t.Fatalf("data frame: %v", err)
+	}
+	if err := c.writeFrame(0xa, nil); err != nil {
+		t.Fatalf("empty frame: %v", err)
+	}
+	for i, want := range [][]byte{{0x82, 0x02, 0xa1, 0x00}, {0x8a, 0x00}} {
+		if w := <-conn.writes; !bytes.Equal(w, want) {
+			t.Fatalf("write %d %x, want %x", i, w, want)
+		}
+	}
+	if n := len(conn.writes); n != 0 {
+		t.Fatalf("frames split into %d extra transport writes", n)
+	}
+}
+
+// A frame write aborted after bytes already reached the wire — the
+// deadline Close expires can strike while the write is blocked — left a
+// partial frame behind, so the stream is desynced and Close drops the
+// transport outright instead of appending a close frame.
+func TestAbortedMidFrameWriteDropsTransport(t *testing.T) {
+	conn := newGatedNetConn(0, 2, errors.New("i/o timeout")) // head went, payload did not
+	c := &wsConn{conn: conn}
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- c.writeFrame(0x2, []byte{0xa1, 0x00}) }()
+	<-conn.started // the frame write holds the write lock inside Write
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- c.Close(closeMalformed) }()
+	<-conn.deadline // Close expired the deadline and now waits on the lock
+	close(conn.release)
+	if err := <-writeDone; err == nil {
+		t.Fatal("aborted frame write reported success")
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !c.desynced {
+		t.Fatal("mid-frame abort left the stream marked in sync")
+	}
+	if n := len(conn.writes); n != 1 {
+		t.Fatalf("close frame appended behind a partial frame: %d writes", n)
+	}
+	<-conn.closed
+}
+
+// An empty frame — a bare Pong, for example — is complete in its single
+// write, so a zero-byte abort of that write left the stream in sync and
+// the close frame must still go out.
+func TestAbortedEmptyFrameStillSendsCloseFrame(t *testing.T) {
+	conn := newGatedNetConn(0, 0, errors.New("i/o timeout"))
+	c := &wsConn{conn: conn}
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- c.writeFrame(0xa, nil) }()
+	<-conn.started // the frame write holds the write lock inside Write
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- c.Close(closeMalformed) }()
+	<-conn.deadline // Close expired the deadline and now waits on the lock
+	close(conn.release)
+	if err := <-writeDone; err == nil {
+		t.Fatal("aborted frame write reported success")
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	<-conn.writes // the aborted empty frame
+	select {
+	case w := <-conn.writes:
+		if want := []byte{0x88, 0x02, 0x03, 0xea}; !bytes.Equal(w, want) {
+			t.Fatalf("close frame %x, want %x", w, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("zero-byte empty-frame failure suppressed the close frame")
 	}
 	<-conn.closed
 }

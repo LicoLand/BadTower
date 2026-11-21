@@ -244,6 +244,11 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	default:
 		head = append(head, 127, 0, 0, 0, 0, byte(len(payload)>>24), byte(len(payload)>>16), byte(len(payload)>>8), byte(len(payload)))
 	}
+	// The header and payload leave in one transport operation so the
+	// write deadline Close expires can never tear the frame between
+	// them; an aborted write's total progress then decides whether the
+	// stream stayed in sync.
+	frame := append(head, payload...)
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	// The closure gate is rechecked under the write lock so a write
@@ -252,17 +257,13 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	if c.closing.Load() {
 		return errWSClosed
 	}
-	if n, err := c.conn.Write(head); err != nil {
+	if n, err := c.conn.Write(frame); err != nil {
 		// A write that failed before its first byte — for example one
 		// aborted by the deadline Close expires — left the stream in
 		// sync; only bytes that reached the wire corrupt it.
 		if n > 0 {
 			c.desynced = true
 		}
-		return err
-	}
-	if _, err := c.conn.Write(payload); err != nil {
-		c.desynced = true
 		return err
 	}
 	return nil
