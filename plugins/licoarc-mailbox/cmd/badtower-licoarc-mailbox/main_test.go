@@ -20,6 +20,8 @@ func TestStationHTTPClientValidation(t *testing.T) {
 		"http://station/?trace=1",   // query would swallow the native route
 		"http://station#metrics",    // fragment would swallow the native route
 		"https://station/base?x=1",  // query on a path endpoint
+		"http://station/?",          // empty query delimiter still swallows the route
+		"http://station/#",          // empty fragment delimiter is dropped by url.Parse
 	} {
 		if _, err := stationHTTPClient(endpoint, ""); err == nil {
 			t.Fatalf("endpoint %q accepted", endpoint)

@@ -152,7 +152,7 @@ func OpenStore(path string, opts Options) (*Store, error) {
 	if err := ensureStoreRoot(path); err != nil {
 		return nil, err
 	}
-	fatal := &fatalState{}
+	fatal := &fatalState{done: make(chan struct{})}
 	db, err := openPebble(path, opts, fatal)
 	if err != nil {
 		return nil, fmt.Errorf("open mailbox store: %w", err)
@@ -184,8 +184,13 @@ var errStoreFatal = errors.New("mailbox store: fatal storage fault")
 // supervised restart reopens the store, instead of letting Pebble's
 // default logger take the process down mid-request.
 type fatalState struct {
-	mu  sync.Mutex
-	err error
+	done chan struct{} // closed when the first fault is latched
+	mu   sync.Mutex
+	err  error
+	// wedged marks a fault that arrived as a panic inside Pebble's commit
+	// pipeline: the panic unwinds while the pipeline mutex is held, so
+	// DB.Close would deadlock on it and Close must skip the engine.
+	wedged bool
 }
 
 func (f *fatalState) set(err error) {
@@ -193,6 +198,20 @@ func (f *fatalState) set(err error) {
 	defer f.mu.Unlock()
 	if f.err == nil {
 		f.err = err
+		close(f.done)
+	}
+}
+
+// setPanic latches a fault that arrived as a direct panic rather than the
+// Fatalf sentinel — WAL rotation and record-write failures panic inside
+// the commit pipeline without ever reaching the logger.
+func (f *fatalState) setPanic(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err == nil {
+		f.err = err
+		f.wedged = true
+		close(f.done)
 	}
 }
 
@@ -200,6 +219,14 @@ func (f *fatalState) get() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.err
+}
+
+// wedgedCommit reports whether the latched fault stranded Pebble's commit
+// pipeline lock, making DB.Close unsafe to call.
+func (f *fatalState) wedgedCommit() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.wedged
 }
 
 // storeLogger forwards Pebble's routine diagnostics to the standard log,
@@ -226,6 +253,110 @@ func (l storeLogger) Fatalf(format string, args ...interface{}) {
 	panic(errStoreFatal)
 }
 
+// storeFS wraps the store filesystem so WAL rotation faults reach the
+// latched fault instead of Pebble v2.1.5's direct panic paths: a failure
+// closing the rotated-out WAL or creating its replacement panics inside
+// rotateWAL while DB.mu is dropped, unwinding the commit pipeline's
+// deferred unlock into an unrecoverable runtime throw. A replacement WAL
+// that cannot be created is answered with a dead handle, so the fault
+// arrives at the commit pipeline as an ordinary WAL write error that the
+// sentinel already converts into the latch. A rotated-out WAL that fails
+// to close is latched and reported clean: every committed record on it
+// was already synced at commit time, so the close verdict is advisory.
+// Sync and write verdicts stay honest — anything that would fake a
+// durability acknowledgement is left to propagate.
+type storeFS struct {
+	vfs.FS
+	fatal *fatalState
+}
+
+// isStoreWAL reports whether name is a write-ahead log. WALs are the only
+// files Pebble names *.log; the info log is named LOG and manifests and
+// tables carry different names.
+func isStoreWAL(name string) bool {
+	return strings.HasSuffix(name, ".log")
+}
+
+func (fs *storeFS) Create(name string, category vfs.DiskWriteCategory) (vfs.File, error) {
+	f, err := fs.FS.Create(name, category)
+	if err != nil {
+		if isStoreWAL(name) {
+			return &walDeadFile{err: err}, nil
+		}
+		return nil, err
+	}
+	return fs.wrap(name, f), nil
+}
+
+func (fs *storeFS) ReuseForWrite(oldname, newname string, category vfs.DiskWriteCategory) (vfs.File, error) {
+	f, err := fs.FS.ReuseForWrite(oldname, newname, category)
+	if err != nil {
+		if isStoreWAL(newname) {
+			return &walDeadFile{err: err}, nil
+		}
+		return nil, err
+	}
+	return fs.wrap(newname, f), nil
+}
+
+func (fs *storeFS) wrap(name string, f vfs.File) vfs.File {
+	if isStoreWAL(name) {
+		return &walFile{File: f, fatal: fs.fatal}
+	}
+	return f
+}
+
+// walFile latches a failed Close on a rotated-out WAL and reports it clean:
+// Pebble panics on that error inside rotateWAL where no recover can reach
+// it, and the file's committed records were already synced at commit time.
+type walFile struct {
+	vfs.File
+	fatal *fatalState
+}
+
+func (f *walFile) Close() error {
+	if err := f.File.Close(); err != nil {
+		f.fatal.set(fmt.Errorf("pebble wal close: %w", err))
+	}
+	return nil
+}
+
+// walDeadFile stands in for a WAL that could not be created or recycled:
+// every operation fails with the creation error so the fault reaches the
+// commit pipeline as an ordinary WAL write error. Stat reports an empty
+// file so Pebble's recycled-size probe does not turn the stand-in back
+// into a rotation panic.
+type walDeadFile struct {
+	err error
+}
+
+func (f *walDeadFile) Close() error                       { return nil }
+func (f *walDeadFile) Read([]byte) (int, error)           { return 0, f.err }
+func (f *walDeadFile) ReadAt([]byte, int64) (int, error)  { return 0, f.err }
+func (f *walDeadFile) Write([]byte) (int, error)          { return 0, f.err }
+func (f *walDeadFile) WriteAt([]byte, int64) (int, error) { return 0, f.err }
+func (f *walDeadFile) Preallocate(int64, int64) error     { return f.err }
+func (f *walDeadFile) Sync() error                        { return f.err }
+func (f *walDeadFile) SyncData() error                    { return f.err }
+func (f *walDeadFile) SyncTo(int64) (bool, error)         { return false, f.err }
+func (f *walDeadFile) Prefetch(int64, int64) error        { return f.err }
+func (f *walDeadFile) Fd() uintptr                        { return vfs.InvalidFd }
+
+func (f *walDeadFile) Stat() (vfs.FileInfo, error) {
+	return walDeadFileInfo{}, nil
+}
+
+// walDeadFileInfo is the zero-size Stat answer for a WAL stand-in.
+type walDeadFileInfo struct{}
+
+func (walDeadFileInfo) Name() string           { return "" }
+func (walDeadFileInfo) Size() int64            { return 0 }
+func (walDeadFileInfo) Mode() os.FileMode      { return 0 }
+func (walDeadFileInfo) ModTime() time.Time     { return time.Time{} }
+func (walDeadFileInfo) IsDir() bool            { return false }
+func (walDeadFileInfo) Sys() interface{}       { return nil }
+func (walDeadFileInfo) DeviceID() vfs.DeviceID { return vfs.DeviceID{} }
+
 // openPebble opens the database and converts a fatal fault raised during
 // open — a manifest replay or rotation failure — into an ordinary error.
 func openPebble(path string, opts Options, fatal *fatalState) (db *pebble.DB, err error) {
@@ -237,7 +368,14 @@ func openPebble(path string, opts Options, fatal *fatalState) (db *pebble.DB, er
 			db, err = nil, fatal.get()
 		}
 	}()
-	return pebble.Open(path, &pebble.Options{FS: opts.FS, Logger: storeLogger{fatal: fatal}})
+	fs := opts.FS
+	if fs == nil {
+		fs = vfs.Default
+	}
+	return pebble.Open(path, &pebble.Options{
+		FS:     &storeFS{FS: fs, fatal: fatal},
+		Logger: storeLogger{fatal: fatal},
+	})
 }
 
 // fatalErr reports the latched fatal fault: once Pebble declares the
@@ -253,14 +391,17 @@ func (s *Store) fatalErr() error {
 // commitSync commits the batch with sync durability. A commit-pipeline
 // fault is fatal to Pebble; the fault is latched and converted into an
 // ordinary error so the caller reports a retryable failure instead of the
-// process exiting before the answer is sent.
+// process exiting before the answer is sent. The latch also covers the
+// failures Pebble panics on directly — closing the old WAL or creating
+// its replacement during rotation, and record writes — which never reach
+// the Fatalf sentinel but are fatal to the database all the same.
 func (s *Store) commitSync(batch *pebble.Batch) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			if r != errStoreFatal {
-				panic(r)
-			}
 			_ = batch.Close()
+			if r != errStoreFatal {
+				s.fatal.setPanic(fmt.Errorf("pebble commit: %v", r))
+			}
 			err = s.fatalErr()
 		}
 	}()
@@ -275,12 +416,10 @@ func (s *Store) commitSync(batch *pebble.Batch) (err error) {
 // marker is published atomically, so a racing or interrupted startup can
 // never leave a partial marker that strands the root.
 func ensureStoreRoot(path string) error {
-	ready, err := inspectStoreRoot(path)
-	if err != nil {
+	// The read-only pre-check only refuses provably foreign roots before
+	// any write touches them; it never admits on its own.
+	if _, err := inspectStoreRoot(path); err != nil {
 		return err
-	}
-	if ready {
-		return nil
 	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		return fmt.Errorf("open mailbox store: %w", err)
@@ -290,10 +429,15 @@ func ensureStoreRoot(path string) error {
 		return fmt.Errorf("open mailbox store: %w", err)
 	}
 	defer release()
-	// The authoritative inspection runs under the lock: a racer that
-	// published the marker while this process waited is admitted here,
-	// never rejected on the stale pre-lock view of the directory.
-	ready, err = inspectStoreRoot(path)
+	// The authoritative inspection runs under the lock, which coordinates
+	// the marker and directory checks with initialization itself: an
+	// initializer mid-publish holds the lock until the marker and its
+	// directory sync have landed, and Pebble files only ever appear after
+	// the marker. A markerless root holding foreign files under the lock
+	// is therefore genuinely foreign — never a snapshot of a concurrent
+	// startup mid-Pebble-open — and an admitted marker is always past its
+	// directory sync.
+	ready, err := inspectStoreRoot(path)
 	if err != nil {
 		return err
 	}
@@ -308,18 +452,14 @@ func ensureStoreRoot(path string) error {
 // artifacts is refused unmodified — a retired Station root or an
 // unrecognized layout is never written to. A root that is missing, empty,
 // or holds only init artifacts (a lock or an unrenamed temp marker left by
-// a racing or interrupted initializer, or the marker itself raced into
-// place between the marker read and the directory scan) is reported
-// uninitialized.
+// a racing or interrupted initializer) is reported uninitialized.
 func inspectStoreRoot(path string) (ready bool, err error) {
-	marker := filepath.Join(path, storeIdentityFile)
-	if content, err := os.ReadFile(marker); err == nil {
-		if string(content) == StoreIdentity+"\n" {
-			return true, nil
-		}
-		return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("open mailbox store: %w", err)
+	marked, err := storeRootMarked(path)
+	if err != nil {
+		return false, err
+	}
+	if marked {
+		return true, nil
 	}
 	entries, err := os.ReadDir(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -330,10 +470,38 @@ func inspectStoreRoot(path string) (ready bool, err error) {
 	}
 	for _, entry := range entries {
 		if !initArtifact(entry.Name()) {
+			// An initializer publishes the marker before its Pebble files
+			// appear, so a foreign-looking listing may already be stale:
+			// the marker is authoritative and is read once more before
+			// the root is refused.
+			marked, err := storeRootMarked(path)
+			if err != nil {
+				return false, err
+			}
+			if marked {
+				return true, nil
+			}
 			return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
 		}
 	}
 	return false, nil
+}
+
+// storeRootMarked reports whether the root's marker carries the exact
+// store identity. A marker with different content is a foreign verdict;
+// an absent marker is not.
+func storeRootMarked(path string) (bool, error) {
+	content, err := os.ReadFile(filepath.Join(path, storeIdentityFile))
+	if err == nil {
+		if string(content) == StoreIdentity+"\n" {
+			return true, nil
+		}
+		return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, fmt.Errorf("open mailbox store: %w", err)
 }
 
 // initArtifact reports whether a root entry is a file initialization may
@@ -392,8 +560,22 @@ func publishStoreIdentity(path string) error {
 	return nil
 }
 
-// Close flushes and closes the store.
+// Fault reports fatal storage-fault latching: the channel closes once
+// Pebble declares the database unrecoverable. A composing process can
+// select on it to stop serving and let a supervisor restart onto a
+// reopened store instead of idling on a dead engine.
+func (s *Store) Fault() <-chan struct{} {
+	return s.fatal.done
+}
+
+// Close flushes and closes the store. A fault that panicked inside
+// Pebble's commit pipeline left its commit mutex held, so DB.Close would
+// deadlock on it; the fault is reported and reclamation is left to the
+// supervised restart.
 func (s *Store) Close() error {
+	if s.fatal.wedgedCommit() {
+		return s.fatalErr()
+	}
 	err := s.db.Close()
 	if ferr := s.fatalErr(); ferr != nil {
 		return ferr

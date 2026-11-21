@@ -143,7 +143,10 @@ publication.
 
 `/healthz` probes the configured native listener. `SIGINT` and `SIGTERM`
 trigger a bounded graceful shutdown: the HTTP surface stops accepting and the
-mailbox store closes durably.
+mailbox store closes durably. A latched fatal storage fault stops the process
+the same way with a non-zero status: the in-flight request finishes, the
+process exits, and an exit-based supervisor restarts it onto a reopened
+store.
 
 ## External extension candidate verification
 

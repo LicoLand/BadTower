@@ -199,6 +199,11 @@ type Session struct {
 	client    extension.StationClient
 	mailboxID [16]byte
 
+	// cancel ends the session-scoped context when the session closes, so
+	// a native call in flight — a capacity poll against a station that
+	// stopped answering — is interrupted instead of outliving it.
+	cancel context.CancelFunc
+
 	writeMu sync.Mutex
 
 	mu          sync.Mutex
@@ -213,11 +218,13 @@ type Session struct {
 // serve runs one connection through challenge/hello/ready then the frame
 // loop, byte-for-byte the mainline session semantics.
 func (s *Server) serve(ctx context.Context, conn Conn, adm *admission, client extension.StationClient) {
+	sessCtx, sessCancel := context.WithCancel(ctx)
 	sess := &Session{
 		server:    s,
 		conn:      conn,
 		client:    client,
 		mailboxID: adm.mailboxID,
+		cancel:    sessCancel,
 		unacked:   map[uint64]struct{}{},
 		done:      make(chan struct{}),
 	}
@@ -259,7 +266,7 @@ func (s *Server) serve(ctx context.Context, conn Conn, adm *admission, client ex
 	}
 	var subject [extension.SubjectBytes]byte
 	copy(subject[:], f.deviceKey)
-	switch err := client.Reserve(ctx, subject); {
+	switch err := client.Reserve(sessCtx, subject); {
 	case err == nil:
 	case errors.Is(err, extension.ErrSubjectMismatch):
 		sess.close(closeSubjectMismatch)
@@ -286,12 +293,12 @@ func (s *Server) serve(ctx context.Context, conn Conn, adm *admission, client ex
 	if prev != nil {
 		prev.close(closeSuperseded)
 	}
-	go sess.watchRevocation(ctx)
+	go sess.watchRevocation(sessCtx)
 	if !sess.send(stationFrame{kind: frameReady, mailboxID: sess.mailboxID[:]}) {
 		return
 	}
-	go sess.deliver(ctx)
-	sess.readLoop(ctx)
+	go sess.deliver(sessCtx)
+	sess.readLoop(sessCtx)
 }
 
 // finish stops the delivery loop and unregisters the session; it also
@@ -305,9 +312,12 @@ func (sess *Session) finish() {
 	sess.server.mu.Unlock()
 }
 
-// close terminates the socket once with a WebSocket close code.
+// close terminates the socket once with a WebSocket close code. The
+// session context is canceled first so a native call in flight is
+// interrupted with the session.
 func (sess *Session) close(code int) {
 	sess.closeOnce.Do(func() {
+		sess.cancel()
 		sess.conn.Close(code)
 		close(sess.done)
 	})

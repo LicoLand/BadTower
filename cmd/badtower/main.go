@@ -28,6 +28,10 @@ func main() {
 	}
 }
 
+// openMailboxStore is the store opener serve() uses; tests substitute it
+// to inject storage faults below the real HTTP surface.
+var openMailboxStore = mailbox.OpenStore
+
 func run(arguments []string) error {
 	flagSet := flag.NewFlagSet("badtower", flag.ContinueOnError)
 	configPath := flagSet.String("config", "", "strict badtower.station.config.v1 path")
@@ -51,7 +55,7 @@ func serve(configPath string, signalCtx context.Context) error {
 	if err != nil {
 		return err
 	}
-	store, err := mailbox.OpenStore(config.DataRoot, mailbox.Options{CapacityBytes: config.MailboxCapacityBytes})
+	store, err := openMailboxStore(config.DataRoot, mailbox.Options{CapacityBytes: config.MailboxCapacityBytes})
 	if err != nil {
 		return fmt.Errorf("open mailbox store: %w", err)
 	}
@@ -97,6 +101,11 @@ func serve(configPath string, signalCtx context.Context) error {
 			return nil
 		}
 		return fmt.Errorf("serve: %w", err)
+	case <-store.Fault():
+		// A latched fatal storage fault runs the same bounded graceful
+		// shutdown: the in-flight request finishes, then the process
+		// exits non-zero so an exit-based supervisor restarts it onto a
+		// reopened store instead of serving forever on a dead engine.
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)

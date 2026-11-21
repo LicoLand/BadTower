@@ -1488,3 +1488,69 @@ func TestReserveRefusalCachesOnlyConfirmedRevocation(t *testing.T) {
 		t.Fatal("confirmed revocation not cached")
 	}
 }
+
+// hangingCapacityClient blocks inside Capacity until the call's context
+// is canceled — a station that accepted the request and stopped
+// answering. Reserve binds and Claim idles so the session reaches ready
+// and only the revocation poll exercises the hang.
+type hangingCapacityClient struct {
+	extension.StationClient
+	started  chan struct{}
+	released chan struct{}
+}
+
+func (c *hangingCapacityClient) Reserve(context.Context, [extension.SubjectBytes]byte) error {
+	return nil
+}
+
+func (c *hangingCapacityClient) Claim(context.Context, []uint64, int) ([]extension.Packet, error) {
+	return nil, nil
+}
+
+func (c *hangingCapacityClient) Capacity(ctx context.Context) (uint64, uint64, error) {
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case c.released <- struct{}{}:
+	default:
+	}
+	return 0, 0, ctx.Err()
+}
+
+// A revocation poll in flight when the session closes must not outlive
+// the session: the Capacity call runs on session-scoped context, so a
+// disconnect interrupts it instead of pinning the watcher — and its HTTP
+// request — until process shutdown.
+func TestClosedSessionInterruptsPendingCapacityPoll(t *testing.T) {
+	server := NewServer("unused", nil, nil)
+	dev := newDevice(t)
+	var mailboxID [16]byte
+	copy(mailboxID[:], randomMailbox(t))
+	client := &hangingCapacityClient{
+		started:  make(chan struct{}, 8),
+		released: make(chan struct{}, 8),
+	}
+	conn := newFakeConn()
+	go server.serve(context.Background(), conn,
+		&admission{mailboxID: mailboxID, notAfter: time.Now().Unix() + 3600}, client)
+	driveHello(t, conn, dev)
+	frame, err := decodeStationFrame(<-conn.writes)
+	if err != nil || frame.kind != frameReady {
+		t.Fatalf("ready: %+v %v", frame, err)
+	}
+	<-client.started
+	// Disconnect: the read side hits EOF, the session finishes, and the
+	// pending Capacity call is interrupted with it.
+	close(conn.reads)
+	select {
+	case <-client.released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pending Capacity poll outlived the closed session")
+	}
+	if code := <-conn.closed; code != 1000 {
+		t.Fatalf("session close %d", code)
+	}
+}

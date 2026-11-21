@@ -203,3 +203,104 @@ func TestStorageWriteFaultIsRetryableAcrossRestart(t *testing.T) {
 		t.Fatalf("claim after restart: %+v %v", packets, err)
 	}
 }
+
+// A WAL rotation failure inside the commit pipeline is equally fatal
+// upstream but reaches the store as a direct panic — closing the old log
+// or creating its replacement never touches the Fatalf sentinel — and it
+// unwinds while Pebble's commit mutex is still held. The store latches it
+// identically: the rotation commit and every later call answer the
+// retryable transient outcome through the real HTTP surface, Close does
+// not deadlock on the stranded lock, and a supervised restart onto the
+// durable image redelivers the pre-fault packets. The fault is injected
+// on WAL file creation so it can only fire mid-rotation.
+func TestStorageWALRotationFaultIsRetryableAcrossRestart(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "mailboxes")
+	key := bytes.Repeat([]byte{9}, 32)
+	id := testID(0x5a)
+
+	var faults atomic.Bool
+	mem := vfs.NewCrashableMem()
+	fs := errorfs.Wrap(mem, errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if faults.Load() && op.Kind == errorfs.OpCreate &&
+			strings.HasSuffix(op.Path, ".log") {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+
+	store, err := OpenStore(root, Options{FS: fs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(store, HandlerOptions{StationKey: key, AllowPlaintext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	client := extension.NewClient(server.URL, mintTestCredential(t, key, id), nil)
+
+	ctx := context.Background()
+	var subject [extension.SubjectBytes]byte
+	if err := client.Reserve(ctx, subject); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	handle := testHandle(id, 0x07)
+
+	// Fill the memtable arena so a later commit forces the memtable — and
+	// therefore WAL — rotation inside the pipeline, then arm the fault.
+	payload := make([]byte, MaxPacketBytes)
+	accepted := 0
+	var result extension.SubmitResult
+	faults.Store(true)
+	for i := 0; i < 24 && result.Outcome != extension.SubmitTransient; i++ {
+		if result, err = client.Submit(ctx, handle, payload); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		if result.Outcome == extension.SubmitAccepted {
+			accepted++
+		}
+	}
+	if result.Outcome != extension.SubmitTransient {
+		t.Fatalf("rotation fault never surfaced: %+v", result)
+	}
+	if _, err := client.Claim(ctx, nil, 4); !errors.Is(err, extension.ErrUnavailable) {
+		t.Fatalf("latched fault surfaced as %v, want retryable", err)
+	}
+	faults.Store(false)
+	server.Close()
+	// The panicked commit stranded the pipeline mutex: Close reports the
+	// latched fault without touching the engine, so it returns instead of
+	// deadlocking.
+	if err := store.Close(); err == nil {
+		t.Fatal("close did not report the latched fault")
+	}
+
+	// A supervised restart reopens the durable post-crash image; the
+	// packets committed before the fault are redelivered.
+	store, err = OpenStore(root, Options{FS: mem.CrashClone(vfs.CrashCloneCfg{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	handler, err = NewHandler(store, HandlerOptions{StationKey: key, AllowPlaintext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server = httptest.NewServer(handler)
+	defer server.Close()
+	client = extension.NewClient(server.URL, mintTestCredential(t, key, id), nil)
+	var packets []extension.Packet
+	for len(packets) < accepted {
+		got, err := client.Claim(ctx, nil, extension.InFlightWindow)
+		if err != nil {
+			t.Fatalf("claim after restart: %v", err)
+		}
+		if len(got) == 0 {
+			break
+		}
+		packets = append(packets, got...)
+	}
+	if len(packets) != accepted {
+		t.Fatalf("claimed %d packets after restart, want %d", len(packets), accepted)
+	}
+}

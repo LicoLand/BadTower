@@ -200,6 +200,70 @@ func TestEnsureStoreRootConcurrentInit(t *testing.T) {
 	}
 }
 
+// While an initializer's Pebble open creates database files behind the
+// published marker, concurrent startups keep admitting the root: the
+// marker — not the directory listing — is the identity verdict, and the
+// authoritative check runs under the init lock so it can never observe a
+// markerless root mid-Pebble-open and reject it as foreign.
+func TestEnsureStoreRootOverlappingPebbleOpen(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "mailboxes")
+	pebbleFiles := []string{"OPTIONS", "CURRENT", "MANIFEST-000001", "000002.log", "LOCK"}
+	const racers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, racers+1)
+	// One racer plays the winner's Pebble open: after its own root check
+	// publishes the marker, database files keep appearing while the other
+	// startups inspect.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := ensureStoreRoot(root); err != nil {
+			errs <- err
+			return
+		}
+		for _, name := range pebbleFiles {
+			if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
+				errs <- err
+				return
+			}
+		}
+		errs <- nil
+	}()
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ensureStoreRoot(root)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("root rejected while Pebble opened: %v", err)
+		}
+	}
+
+	// A markerless root holding only Pebble-looking files is still
+	// foreign — the overlap only ever appears behind the marker — and is
+	// refused without a single write.
+	foreign := t.TempDir()
+	for _, name := range pebbleFiles {
+		if err := os.WriteFile(filepath.Join(foreign, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ensureStoreRoot(foreign); err == nil {
+		t.Fatal("markerless root of database files accepted")
+	}
+	if _, err := os.Stat(filepath.Join(foreign, storeIdentityFile)); !os.IsNotExist(err) {
+		t.Fatal("marker written into a rejected root")
+	}
+	if _, err := os.Stat(filepath.Join(foreign, storeInitLockFile)); !os.IsNotExist(err) {
+		t.Fatal("init lock file left inside a rejected root")
+	}
+}
+
 // An interrupted initializer leaves only artifacts inside the root — the
 // init lock and an unrenamed temp marker — and the next startup reclaims
 // them and publishes the identity instead of rejecting the root as

@@ -7,14 +7,21 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/cockroachdb/pebble/v2/vfs/errorfs"
+
+	"github.com/LicoLand/BadTower/internal/mailbox"
 	"github.com/LicoLand/BadTower/internal/stationconfig"
 	extension "github.com/LicoLand/BadTower/pkg/extension/v1"
 )
@@ -44,6 +51,32 @@ func fixture(t *testing.T, mutate func(string) string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// waitUnixListener blocks until the unix socket accepts a connection or
+// serve returns. The socket file appears at bind before the listener
+// accepts, so a refused dial — not the file's existence — is the
+// readiness probe.
+func waitUnixListener(t *testing.T, done <-chan error, socketPath string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("serve returned early: %v", err)
+		default:
+		}
+		conn, err := net.DialTimeout("unix", socketPath, 250*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return
+		}
+		notReady := errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
+		if !notReady || time.Now().After(deadline) {
+			t.Fatalf("listener never opened: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestMainRequiresConfigFlag(t *testing.T) {
@@ -121,21 +154,7 @@ func TestMainServesMailboxContract(t *testing.T) {
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- serve(configPath, signalCtx) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("serve returned early: %v", err)
-		default:
-		}
-		if _, err := os.Stat(socketPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("listener never opened")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitUnixListener(t, done, socketPath)
 
 	httpClient := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -185,6 +204,99 @@ func TestMainServesMailboxContract(t *testing.T) {
 	stop()
 	if err := <-done; err != nil {
 		t.Fatalf("serve: %v", err)
+	}
+}
+
+// A latched fatal storage fault stops the station: the in-flight request
+// finishes with its retryable answer, the process exits non-zero, and an
+// exit-based supervisor restarts onto a reopened store — the documented
+// restart trigger — instead of healthz staying green on a dead engine.
+func TestMainExitsOnLatchedStorageFault(t *testing.T) {
+	dir := t.TempDir()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	keyPath := filepath.Join(dir, "station.key")
+	if err := os.WriteFile(keyPath, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socketPath := shortSockPath(t)
+	content := `{
+  "schema":"badtower.station.config.v1",
+  "dataRoot":"` + filepath.Join(dir, "mailboxes") + `",
+  "stationKeyFile":"` + keyPath + `",
+  "transport":{"mode":"unix","socketPath":"` + socketPath + `"}
+}`
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var faults atomic.Bool
+	fs := errorfs.Wrap(vfs.Default, errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if faults.Load() && op.Kind.ReadOrWrite() == errorfs.OpIsWrite &&
+			strings.HasSuffix(op.Path, ".log") {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+	prev := openMailboxStore
+	openMailboxStore = func(path string, opts mailbox.Options) (*mailbox.Store, error) {
+		opts.FS = fs
+		return mailbox.OpenStore(path, opts)
+	}
+
+	signalCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan error, 1)
+	serveDone := make(chan struct{})
+	go func() { done <- serve(configPath, signalCtx); close(serveDone) }()
+	defer func() {
+		stop()
+		<-serveDone
+		openMailboxStore = prev
+	}()
+
+	waitUnixListener(t, done, socketPath)
+
+	httpClient := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+		},
+	}}
+	mailboxID := make([]byte, 16)
+	for i := range mailboxID {
+		mailboxID[i] = byte(0x10 + i)
+	}
+	var deadlineRaw [8]byte
+	binaryWriteUint64(deadlineRaw[:], uint64(time.Now().Unix()+3600))
+	client := extension.NewClient("http://unix", mintCredential(t, key, mailboxID, deadlineRaw[:]), httpClient)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var subject [extension.SubjectBytes]byte
+	if err := client.Reserve(ctx, subject); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	var handle [extension.HandleBytes]byte
+	copy(handle[:16], mailboxID)
+	faults.Store(true)
+	result, err := client.Submit(ctx, handle, []byte("opaque-packet"))
+	faults.Store(false)
+	if err != nil || result.Outcome != extension.SubmitTransient {
+		t.Fatalf("storage fault surfaced as %+v %v, want transient", result, err)
+	}
+
+	// The latched fault stops the process for a supervised restart instead
+	// of leaving the station running on a dead store.
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("serve exited cleanly on a latched storage fault")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("station kept serving on a latched storage fault")
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -69,7 +70,12 @@ func stationHTTPClient(endpoint, socketPath string) (*http.Client, error) {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, fmt.Errorf("--station-endpoint scheme %q is not http or https", parsed.Scheme)
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
+	// The extension client appends "/v1/native/..." to the endpoint string
+	// verbatim, so a query or fragment delimiter — even an empty one,
+	// which url.Parse records only as ForceQuery or drops outright —
+	// would swallow the route. The delimiters are rejected in the raw
+	// endpoint.
+	if strings.ContainsAny(endpoint, "?#") {
 		return nil, fmt.Errorf("--station-endpoint %q must not carry a query or fragment", endpoint)
 	}
 	if socketPath == "" {
