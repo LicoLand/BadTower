@@ -286,6 +286,7 @@ func (s *Server) serve(ctx context.Context, conn Conn, adm *admission, client ex
 	if prev != nil {
 		prev.close(closeSuperseded)
 	}
+	go sess.watchRevocation(ctx)
 	if !sess.send(stationFrame{kind: frameReady, mailboxID: sess.mailboxID[:]}) {
 		return
 	}
@@ -409,6 +410,29 @@ func (sess *Session) submit(ctx context.Context, f clientFrame) {
 		}
 	}
 	sess.send(result)
+}
+
+// watchRevocation keeps revocation detection independent of the socket:
+// a peer that stops reading can hold a delivery write blocked indefinitely,
+// and the session would never reach the station's next refusal on its own.
+// The capacity poll detects the revoke and closes the transport out from
+// under any stalled write; the delivery loop's own claim covers the
+// unblocked path.
+func (sess *Session) watchRevocation(ctx context.Context) {
+	for {
+		select {
+		case <-sess.done:
+			return
+		case <-ctx.Done():
+			return
+		case <-time.After(deliverPollInterval):
+		}
+		if _, _, err := sess.client.Capacity(ctx); errors.Is(err, extension.ErrRefused) {
+			sess.server.revoke(sess.mailboxID)
+			sess.close(closeRevoked)
+			return
+		}
+	}
 }
 
 // deliver replays unsettled packets into the socket's in-flight window and

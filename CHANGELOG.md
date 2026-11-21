@@ -71,22 +71,35 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   removes only a verified stale socket; stale-socket cleanup and bind are
   serialized per socket path so concurrent startups cannot unlink each
   other's live listener.
-- Store-root initialization is serialized on a sibling lock file and the
-  `IDENTITY` marker is published atomically and durably before Pebble
-  opens, so an interrupted or racing startup cannot strand the root.
+- Store-root initialization is serialized on a lock file inside the root
+  and the `IDENTITY` marker is published atomically and durably on the
+  target filesystem before Pebble opens, so an interrupted or racing
+  startup cannot strand the root and a mounted data root needs no writable
+  parent.
 - Native storage failures return retryable `503` (mapped to
   `extension.ErrUnavailable`) instead of the stable `403` refusal, so the
   plugin never caches a transient fault as revocation and unsettled
   packets are redelivered after recovery.
+- A storage fault Pebble declares fatal — a WAL or manifest write/sync
+  failure — is latched instead of terminating the process through
+  Pebble's default logger: the faulting request and every later store
+  operation report transient storage failure until a supervised restart
+  reopens the store.
 - The `licoarc.mailbox.v1` WebSocket close path interrupts a write blocked
   on a stalled peer — revocation and supersession always tear the socket
-  down — and rejects new data writes once closure begins.
+  down — rejects queued writes once closure begins, and drops the
+  transport outright when an in-flight frame could not finish cleanly.
+  Revocation detection runs on its own station poll, so a delivery write
+  blocked on a peer that stopped reading can never hide a revoke.
 - The plugin CLI accepts `--station-socket` for unix-mode station
   listeners and rejects unsupported `--station-endpoint` forms before the
-  listener opens.
+  listener opens — query or fragment URLs, and `https` endpoints paired
+  with a cleartext unix socket. TCP endpoints keep the default transport,
+  preserving proxy support.
 - The WebSocket frame parser enforces minimal extended-length encodings
-  and validates close payloads, so malformed frames reach the existing
-  protocol-error path.
+  and validates close payloads — reserved status 1015 and non-UTF-8 close
+  reasons included — so malformed frames reach the existing protocol-error
+  path.
 - The `licoarc.mailbox.v1` plugin reassembles fragmented WebSocket messages,
   answers ping and absorbs pong, and serializes every data and control write;
   it detects revocation while the delivery window is full, caches only

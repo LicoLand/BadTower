@@ -174,12 +174,16 @@ go build -trimpath ./plugins/licoarc-mailbox/cmd/badtower-licoarc-mailbox
 
 It runs with four flags: `--station-endpoint` (required; an absolute
 `http://` or `https://` native contract base URL matching the station's
-configured listener — there is no default), `--station-socket` (optional;
-the unix socket path of a `unix`-mode station listener — pair it with an
-`http://localhost`-style endpoint), `--station-key-file` (the same
-mode-`0600` station key the station verifies), and `--listen` (the
-WebSocket listen address). Unsupported endpoint forms are rejected before
-the listener opens. The listener requires the
+configured listener — there is no default, and a query or fragment is
+refused because the native route is appended to the URL), `--station-socket`
+(optional; the unix socket path of a `unix`-mode station listener — pair it
+with an `http://localhost`-style endpoint; the unix listener speaks
+cleartext HTTP only, so `https` endpoints are refused with it),
+`--station-key-file` (the same mode-`0600` station key the station
+verifies), and `--listen` (the WebSocket listen address). Unsupported
+endpoint forms are rejected before the listener opens. TCP endpoints keep
+the default transport, so `HTTP_PROXY`/`HTTPS_PROXY` deployments still
+reach the station. The listener requires the
 `licoarc.mailbox.v1` subprotocol and a verified `btm1` bearer credential;
 the plugin forwards that caller credential on every native contract call.
 It holds no durable state of its own. Never place the

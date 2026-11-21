@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	licoarcmailbox "github.com/LicoLand/BadTower/plugins/licoarc-mailbox"
 )
@@ -56,7 +57,10 @@ func run() error {
 
 // stationHTTPClient validates the endpoint form and builds the transport
 // before the plugin listener opens: only absolute http(s) URLs are
-// admitted, and --station-socket dials a unix-mode station listener.
+// admitted, a query or fragment would swallow the appended native route,
+// and --station-socket dials a unix-mode station listener that speaks
+// cleartext HTTP only. TCP endpoints keep the default transport so proxy
+// deployments still reach the station.
 func stationHTTPClient(endpoint, socketPath string) (*http.Client, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
@@ -65,18 +69,26 @@ func stationHTTPClient(endpoint, socketPath string) (*http.Client, error) {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, fmt.Errorf("--station-endpoint scheme %q is not http or https", parsed.Scheme)
 	}
-	transport := &http.Transport{}
-	if socketPath != "" {
-		info, err := os.Stat(socketPath)
-		if err != nil {
-			return nil, fmt.Errorf("--station-socket: %w", err)
-		}
-		if info.Mode()&os.ModeSocket == 0 {
-			return nil, fmt.Errorf("--station-socket %q is not a socket", socketPath)
-		}
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-		}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("--station-endpoint %q must not carry a query or fragment", endpoint)
+	}
+	if socketPath == "" {
+		return &http.Client{Transport: http.DefaultTransport}, nil
+	}
+	if parsed.Scheme != "http" {
+		return nil, fmt.Errorf("--station-socket serves cleartext HTTP; --station-endpoint scheme %q cannot reach it", parsed.Scheme)
+	}
+	info, err := os.Stat(socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("--station-socket: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return nil, fmt.Errorf("--station-socket %q is not a socket", socketPath)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // a unix station never routes through a proxy
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "unix", socketPath)
 	}
 	return &http.Client{Transport: transport}, nil
 }

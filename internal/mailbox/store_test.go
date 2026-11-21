@@ -144,6 +144,9 @@ func TestOpenStoreRejectsRetiredRoot(t *testing.T) {
 	if _, err := os.Stat(root + ".init-lock"); !os.IsNotExist(err) {
 		t.Fatal("init lock file left beside a rejected root")
 	}
+	if _, err := os.Stat(filepath.Join(root, storeInitLockFile)); !os.IsNotExist(err) {
+		t.Fatal("init lock file left inside a rejected root")
+	}
 
 	// A retired root whose database lives in a subdirectory fails the same
 	// way: it is rejected rather than gaining an empty store alongside.
@@ -194,6 +197,31 @@ func TestEnsureStoreRootConcurrentInit(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(root, storeIdentityFile))
 	if err != nil || string(content) != StoreIdentity+"\n" {
 		t.Fatalf("marker after concurrent init: %q %v", content, err)
+	}
+}
+
+// An interrupted initializer leaves only artifacts inside the root — the
+// init lock and an unrenamed temp marker — and the next startup reclaims
+// them and publishes the identity instead of rejecting the root as
+// foreign.
+func TestEnsureStoreRootRecoversInterruptedInit(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, storeInitLockFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(root, storeInitTmpPrefix+"stale")
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureStoreRoot(root); err != nil {
+		t.Fatalf("interrupted init not recovered: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(root, storeIdentityFile))
+	if err != nil || string(content) != StoreIdentity+"\n" {
+		t.Fatalf("marker after recovery: %q %v", content, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale temp marker not reclaimed")
 	}
 }
 

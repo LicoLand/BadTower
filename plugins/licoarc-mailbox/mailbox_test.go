@@ -962,6 +962,8 @@ func TestMalformedWireEncodingsClose1002(t *testing.T) {
 		{"nonminimal 64-bit length", []byte{0x82, 0x80 | 127, 0, 0, 0, 0, 0, 0, 0, 0x0a}, bytes.Repeat([]byte{1}, 10)},
 		{"one-byte close body", []byte{0x88, 0x81}, []byte{0x03}},
 		{"invalid close code", []byte{0x88, 0x82}, []byte{0x03, 0xe7}},
+		{"reserved close code 1015", []byte{0x88, 0x82}, []byte{0x03, 0xf7}},
+		{"non-utf8 close reason", []byte{0x88, 0x84}, []byte{0x03, 0xe8, 0xff, 0xff}},
 	}
 	for _, tc := range cases {
 		sender, _ := ready(t, addr, freshInvite(key), newDevice(t))
@@ -1195,6 +1197,93 @@ func TestRevokeClosesFullWindowSocket4001(t *testing.T) {
 	}
 	again.close()
 	sender.close()
+}
+
+// Revocation is detected even while a delivery write is blocked on a peer
+// that stopped reading: the station poll runs independently of the stalled
+// socket and the transport is torn down through a real station revoke.
+func TestRevokeTearsDownStalledDelivery(t *testing.T) {
+	endpoint, key := stationFixture(t)
+	server := NewServer(endpoint, key, nil)
+	mailboxID := randomMailbox(t)
+	var fixed [16]byte
+	copy(fixed[:], mailboxID)
+	token := inviteFor(key, mailboxID)
+	dev := newDevice(t)
+
+	// Bind the mailbox and store one packet so the session has a delivery
+	// to write once it is ready.
+	seed := extension.NewClient(endpoint, token, nil)
+	var subject [extension.SubjectBytes]byte
+	copy(subject[:], dev.pub)
+	if err := seed.Reserve(context.Background(), subject); err != nil {
+		t.Fatal(err)
+	}
+	var handle [extension.HandleBytes]byte
+	copy(handle[:], fixed[:])
+	if result, err := seed.Submit(context.Background(), handle, []byte{0x55}); err != nil || result.Outcome != extension.SubmitAccepted {
+		t.Fatalf("seed submit: %+v %v", result, err)
+	}
+
+	// The peer reads the handshake, then never reads again: the deliver
+	// write stays blocked on the unbuffered pipe.
+	srv, cli := net.Pipe()
+	defer cli.Close()
+	r := bufio.NewReader(cli)
+	client := extension.NewClient(endpoint, token, nil)
+	go server.serve(context.Background(),
+		&wsConn{conn: srv, r: bufio.NewReader(srv)},
+		&admission{mailboxID: fixed, notAfter: time.Now().Unix() + 3600, bearer: token}, client)
+	opcode, payload := pipeReadFrame(t, r)
+	if opcode != 0x2 {
+		t.Fatalf("challenge opcode %x", opcode)
+	}
+	challenge, err := decodeStationFrame(payload)
+	if err != nil || challenge.kind != frameChallenge {
+		t.Fatalf("challenge %+v %v", challenge, err)
+	}
+	pipeWriteClientFrame(t, cli, 0x2, encodeClientFrame(helloFrame(dev, challenge.nonce)))
+	opcode, payload = pipeReadFrame(t, r)
+	if opcode != 0x2 {
+		t.Fatalf("ready opcode %x", opcode)
+	}
+	readyFrame, err := decodeStationFrame(payload)
+	if err != nil || readyFrame.kind != frameReady {
+		t.Fatalf("ready %+v %v", readyFrame, err)
+	}
+
+	// A poll cycle lets the delivery loop claim the packet and stall
+	// inside the write, then a real station revoke must still tear the
+	// socket down.
+	time.Sleep(4 * deliverPollInterval)
+	req, _ := http.NewRequest(http.MethodPost, endpoint+"/v1/revoke", bytes.NewReader(revokeBody(key, mailboxID)))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke → %d", res.StatusCode)
+	}
+	if err := cli.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Teardown drains cleanly: a final close frame may still land before
+	// the transport drops, but the stream must end — not time out — and
+	// the revocation is tombstoned at the plugin edge.
+	for {
+		if _, err := r.ReadByte(); err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatal("stalled session not torn down")
+			}
+			break
+		}
+	}
+	if !server.tombstoned(fixed) {
+		t.Fatal("revoked mailbox not tombstoned")
+	}
 }
 
 // failOnceSettleClient fails the first Settle across every connection that

@@ -19,12 +19,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/LicoLand/BadTower/internal/filelock"
 )
@@ -107,6 +110,7 @@ type Store struct {
 	db            *pebble.DB
 	capacityBytes uint64
 	now           func() int64
+	fatal         *fatalState
 	mu            sync.Mutex
 	metas         map[string]*meta
 }
@@ -118,6 +122,10 @@ type Options struct {
 	CapacityBytes int64
 	// Now returns the current unix time in seconds; nil uses time.Now.
 	Now func() int64
+	// FS supplies the filesystem Pebble keeps its files in; nil selects the
+	// host filesystem. The store identity marker and init lock always live
+	// on the host filesystem.
+	FS vfs.FS
 }
 
 const (
@@ -126,6 +134,13 @@ const (
 	StoreIdentity = "badtower.station-mailbox.store.v1"
 	// storeIdentityFile records StoreIdentity inside the store root.
 	storeIdentityFile = "IDENTITY"
+	// storeInitLockFile serializes first-time initialization. Init
+	// artifacts live inside the root itself so a mounted data root needs
+	// no writable parent and an interrupted initialization leaves only
+	// reclaimable files on the target filesystem.
+	storeInitLockFile = ".init-lock"
+	// storeInitTmpPrefix names the unrenamed marker temp file.
+	storeInitTmpPrefix = "." + storeIdentityFile + ".tmp-"
 )
 
 // OpenStore opens or creates the durable mailbox store rooted at path. The
@@ -137,7 +152,8 @@ func OpenStore(path string, opts Options) (*Store, error) {
 	if err := ensureStoreRoot(path); err != nil {
 		return nil, err
 	}
-	db, err := pebble.Open(path, &pebble.Options{})
+	fatal := &fatalState{}
+	db, err := openPebble(path, opts, fatal)
 	if err != nil {
 		return nil, fmt.Errorf("open mailbox store: %w", err)
 	}
@@ -153,17 +169,111 @@ func OpenStore(path string, opts Options) (*Store, error) {
 		db:            db,
 		capacityBytes: uint64(capacity),
 		now:           now,
+		fatal:         fatal,
 		metas:         make(map[string]*meta),
 	}, nil
+}
+
+// errStoreFatal unwinds a Pebble Fatalf call back to the Store boundary.
+var errStoreFatal = errors.New("mailbox store: fatal storage fault")
+
+// fatalState latches the first fatal fault Pebble reports. Pebble declares
+// commit-pipeline and manifest failures fatal because the database may be
+// left unrecoverable; the station latches the fault and answers the
+// faulting call and every later one with a retryable storage error until a
+// supervised restart reopens the store, instead of letting Pebble's
+// default logger take the process down mid-request.
+type fatalState struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (f *fatalState) set(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err == nil {
+		f.err = err
+	}
+}
+
+func (f *fatalState) get() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
+}
+
+// storeLogger forwards Pebble's routine diagnostics to the standard log,
+// like the default logger, but reroutes Fatalf: the fault is latched on
+// the store and the calling goroutine is unwound to the Store boundary,
+// which converts it into a retryable storage error. A Fatalf raised on one
+// of Pebble's own background goroutines still ends the process through the
+// panic, keeping the supervised-restart contract upstream intends for
+// faults that are unrecoverable by definition.
+type storeLogger struct {
+	fatal *fatalState
+}
+
+func (storeLogger) Infof(format string, args ...interface{}) {
+	_ = log.Output(2, fmt.Sprintf(format, args...))
+}
+
+func (storeLogger) Errorf(format string, args ...interface{}) {
+	_ = log.Output(2, fmt.Sprintf(format, args...))
+}
+
+func (l storeLogger) Fatalf(format string, args ...interface{}) {
+	l.fatal.set(fmt.Errorf(format, args...))
+	panic(errStoreFatal)
+}
+
+// openPebble opens the database and converts a fatal fault raised during
+// open — a manifest replay or rotation failure — into an ordinary error.
+func openPebble(path string, opts Options, fatal *fatalState) (db *pebble.DB, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r != errStoreFatal {
+				panic(r)
+			}
+			db, err = nil, fatal.get()
+		}
+	}()
+	return pebble.Open(path, &pebble.Options{FS: opts.FS, Logger: storeLogger{fatal: fatal}})
+}
+
+// fatalErr reports the latched fatal fault: once Pebble declares the
+// database unrecoverable, every operation fails transiently until a
+// supervised restart reopens the store.
+func (s *Store) fatalErr() error {
+	if err := s.fatal.get(); err != nil {
+		return fmt.Errorf("mailbox store unavailable: %w", err)
+	}
+	return nil
+}
+
+// commitSync commits the batch with sync durability. A commit-pipeline
+// fault is fatal to Pebble; the fault is latched and converted into an
+// ordinary error so the caller reports a retryable failure instead of the
+// process exiting before the answer is sent.
+func (s *Store) commitSync(batch *pebble.Batch) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r != errStoreFatal {
+				panic(r)
+			}
+			_ = batch.Close()
+			err = s.fatalErr()
+		}
+	}()
+	return batch.Commit(pebble.Sync)
 }
 
 // ensureStoreRoot enforces the store identity contract before pebble.Open:
 // a matching marker admits the root, an absent or empty root is initialized
 // with the marker, and a non-empty root without a matching marker is a
 // retired or unrecognized layout that is rejected without modification.
-// Initialization is serialized on a sibling lock file and the marker is
-// published atomically, so a racing or interrupted startup can never leave
-// a partial marker that strands the root.
+// Initialization is serialized on a lock file inside the root and the
+// marker is published atomically, so a racing or interrupted startup can
+// never leave a partial marker that strands the root.
 func ensureStoreRoot(path string) error {
 	ready, err := inspectStoreRoot(path)
 	if err != nil {
@@ -175,11 +285,14 @@ func ensureStoreRoot(path string) error {
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		return fmt.Errorf("open mailbox store: %w", err)
 	}
-	release, err := filelock.Lock(path + ".init-lock")
+	release, err := filelock.Lock(filepath.Join(path, storeInitLockFile))
 	if err != nil {
 		return fmt.Errorf("open mailbox store: %w", err)
 	}
 	defer release()
+	// The authoritative inspection runs under the lock: a racer that
+	// published the marker while this process waited is admitted here,
+	// never rejected on the stale pre-lock view of the directory.
 	ready, err = inspectStoreRoot(path)
 	if err != nil {
 		return err
@@ -191,8 +304,13 @@ func ensureStoreRoot(path string) error {
 }
 
 // inspectStoreRoot reports whether the root carries the store identity. A
-// mismarked marker or a non-empty root without one is refused unmodified —
-// a retired Station root or an unrecognized layout is never written to.
+// mismarked marker or a root holding anything besides initialization
+// artifacts is refused unmodified — a retired Station root or an
+// unrecognized layout is never written to. A root that is missing, empty,
+// or holds only init artifacts (a lock or an unrenamed temp marker left by
+// a racing or interrupted initializer, or the marker itself raced into
+// place between the marker read and the directory scan) is reported
+// uninitialized.
 func inspectStoreRoot(path string) (ready bool, err error) {
 	marker := filepath.Join(path, storeIdentityFile)
 	if content, err := os.ReadFile(marker); err == nil {
@@ -210,18 +328,37 @@ func inspectStoreRoot(path string) (ready bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("open mailbox store: %w", err)
 	}
-	if len(entries) != 0 {
-		return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
+	for _, entry := range entries {
+		if !initArtifact(entry.Name()) {
+			return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
+		}
 	}
 	return false, nil
 }
 
-// publishStoreIdentity writes the complete marker next to the root, fsyncs
+// initArtifact reports whether a root entry is a file initialization may
+// legitimately leave behind: the marker itself, the init lock, or an
+// unrenamed temp marker.
+func initArtifact(name string) bool {
+	return name == storeIdentityFile || name == storeInitLockFile ||
+		strings.HasPrefix(name, storeInitTmpPrefix)
+}
+
+// publishStoreIdentity writes the complete marker inside the root, fsyncs
 // it, and renames it into place — a rename is atomic, so a crash either
 // leaves no marker or the full marker, never a truncated one. The root
-// directory is then synced so the marker entry survives the crash too.
+// directory is then synced so the marker entry survives the crash too;
+// any durability failure is propagated, and the next startup either finds
+// the published marker or re-runs initialization cleanly.
 func publishStoreIdentity(path string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".identity-*")
+	// A crashed initializer can only leave temp markers behind; reclaim
+	// them so interrupted attempts never wedge the root.
+	if leftovers, err := filepath.Glob(filepath.Join(path, storeInitTmpPrefix+"*")); err == nil {
+		for _, leftover := range leftovers {
+			_ = os.Remove(leftover)
+		}
+	}
+	tmp, err := os.CreateTemp(path, storeInitTmpPrefix)
 	if err != nil {
 		return fmt.Errorf("open mailbox store: %w", err)
 	}
@@ -241,16 +378,27 @@ func publishStoreIdentity(path string) error {
 	if err := os.Rename(tmpName, filepath.Join(path, storeIdentityFile)); err != nil {
 		return fmt.Errorf("open mailbox store: %w", err)
 	}
-	if dir, err := os.Open(path); err == nil {
-		_ = dir.Sync()
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	if err := dir.Sync(); err != nil {
 		dir.Close()
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	if err := dir.Close(); err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
 	}
 	return nil
 }
 
 // Close flushes and closes the store.
 func (s *Store) Close() error {
-	return s.db.Close()
+	err := s.db.Close()
+	if ferr := s.fatalErr(); ferr != nil {
+		return ferr
+	}
+	return err
 }
 
 // CapacityBytes reports the configured per-mailbox storage ceiling.
@@ -345,6 +493,9 @@ func (s *Store) writeMeta(batch *pebble.Batch, id [MailboxIDBytes]byte, m *meta)
 func (s *Store) Bound(id [MailboxIDBytes]byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fatalErr() != nil {
+		return false
+	}
 	m, err := s.loadMeta(id)
 	return err == nil && m.bound && !m.revoked
 }
@@ -355,6 +506,9 @@ func (s *Store) Bound(id [MailboxIDBytes]byte) bool {
 func (s *Store) Reserve(id [MailboxIDBytes]byte, subject [SubjectBytes]byte, notAfter int64) (ReserveResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fatalErr(); err != nil {
+		return ReserveBound, err
+	}
 	m, err := s.loadMeta(id)
 	if err != nil {
 		return ReserveBound, err
@@ -374,7 +528,7 @@ func (s *Store) Reserve(id [MailboxIDBytes]byte, subject [SubjectBytes]byte, not
 			batch.Close()
 			return ReserveBound, err
 		}
-		if err := batch.Commit(pebble.Sync); err != nil {
+		if err := s.commitSync(batch); err != nil {
 			return ReserveBound, err
 		}
 		return ReserveBound, nil
@@ -391,6 +545,9 @@ func (s *Store) Reserve(id [MailboxIDBytes]byte, subject [SubjectBytes]byte, not
 func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fatalErr(); err != nil {
+		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
+	}
 	m, err := s.loadMeta(id)
 	if err != nil {
 		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
@@ -416,7 +573,7 @@ func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet
 		batch.Close()
 		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
 	}
-	if err := batch.Commit(pebble.Sync); err != nil {
+	if err := s.commitSync(batch); err != nil {
 		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
 	}
 	return SubmitResult{Outcome: SubmitAccepted}, nil
@@ -427,6 +584,9 @@ func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet
 func (s *Store) Claim(id [MailboxIDBytes]byte, exclude []uint64, limit int) (packets []Packet, bound bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fatalErr(); err != nil {
+		return nil, false, err
+	}
 	m, err := s.loadMeta(id)
 	if err != nil {
 		return nil, false, err
@@ -479,6 +639,9 @@ func (s *Store) Claim(id [MailboxIDBytes]byte, exclude []uint64, limit int) (pac
 func (s *Store) Settle(id [MailboxIDBytes]byte, sequences []uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fatalErr(); err != nil {
+		return false, err
+	}
 	m, err := s.loadMeta(id)
 	if err != nil {
 		return false, err
@@ -521,7 +684,7 @@ func (s *Store) Settle(id [MailboxIDBytes]byte, sequences []uint64) (bool, error
 		batch.Close()
 		return false, err
 	}
-	if err := batch.Commit(pebble.Sync); err != nil {
+	if err := s.commitSync(batch); err != nil {
 		batch.Close()
 		return false, err
 	}
@@ -534,6 +697,9 @@ func (s *Store) Settle(id [MailboxIDBytes]byte, sequences []uint64) (bool, error
 func (s *Store) Revoke(id [MailboxIDBytes]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fatalErr(); err != nil {
+		return err
+	}
 	prefix := packetPrefix(id)
 	iter, err := s.db.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
@@ -568,7 +734,7 @@ func (s *Store) Revoke(id [MailboxIDBytes]byte) error {
 		batch.Close()
 		return err
 	}
-	return batch.Commit(pebble.Sync)
+	return s.commitSync(batch)
 }
 
 // CapacityInfo reports the configured capacity and the measured stored bytes
@@ -576,6 +742,9 @@ func (s *Store) Revoke(id [MailboxIDBytes]byte) error {
 func (s *Store) CapacityInfo(id [MailboxIDBytes]byte) (capacityBytes, databaseBytes uint64, bound bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fatalErr(); err != nil {
+		return 0, 0, false, err
+	}
 	m, err := s.loadMeta(id)
 	if err != nil {
 		return 0, 0, false, err

@@ -9,22 +9,29 @@ import (
 )
 
 // Unsupported station endpoints are rejected before the plugin listener
-// opens: only absolute http(s) URLs, plus an optional unix socket path for
-// a unix-mode station listener.
+// opens: only absolute http(s) URLs without a query or fragment, plus an
+// optional unix socket path that requires a cleartext http endpoint.
 func TestStationHTTPClientValidation(t *testing.T) {
 	for _, endpoint := range []string{
 		"unix:///tmp/badtower.sock", // scheme is not http(s)
 		"localhost:7443",            // no scheme or host
 		"ftp://station",             // unsupported scheme
 		"https://",                  // no host
+		"http://station/?trace=1",   // query would swallow the native route
+		"http://station#metrics",    // fragment would swallow the native route
+		"https://station/base?x=1",  // query on a path endpoint
 	} {
 		if _, err := stationHTTPClient(endpoint, ""); err == nil {
 			t.Fatalf("endpoint %q accepted", endpoint)
 		}
 	}
 	for _, endpoint := range []string{"http://127.0.0.1:7443", "https://station.example"} {
-		if _, err := stationHTTPClient(endpoint, ""); err != nil {
+		client, err := stationHTTPClient(endpoint, "")
+		if err != nil {
 			t.Fatalf("endpoint %q rejected: %v", endpoint, err)
+		}
+		if client.Transport != http.DefaultTransport {
+			t.Fatalf("endpoint %q lost the default transport and its proxy support", endpoint)
 		}
 	}
 
@@ -53,5 +60,10 @@ func TestStationHTTPClientValidation(t *testing.T) {
 	}
 	if client.Transport.(*http.Transport).DialContext == nil {
 		t.Fatal("unix socket did not wire a unix dialer")
+	}
+	// The unix listener speaks cleartext HTTP only: an https endpoint can
+	// never reach it.
+	if _, err := stationHTTPClient("https://localhost", socketPath); err == nil {
+		t.Fatal("https endpoint accepted with a unix socket")
 	}
 }

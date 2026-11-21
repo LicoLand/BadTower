@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // errWSProtocol marks a WebSocket-level violation; the session maps it to
@@ -96,6 +97,10 @@ type wsConn struct {
 	r       *bufio.Reader
 	wmu     sync.Mutex
 	closing atomic.Bool
+	// desynced records a frame write interrupted mid-frame (guarded by
+	// wmu): the wire state is unknown, so Close drops the transport
+	// outright instead of appending a close frame behind partial bytes.
+	desynced bool
 }
 
 // readFrame parses one wire frame and returns its FIN bit, opcode and
@@ -171,13 +176,17 @@ func (c *wsConn) Read() ([]byte, bool, error) {
 		}
 		switch opcode {
 		case 0x8:
-			// A close body is empty or a 2-byte code with a valid value;
-			// anything else is malformed, not a normal disconnect.
+			// A close body is empty or a 2-byte code with a valid value
+			// and a UTF-8 reason; anything else is malformed, not a
+			// normal disconnect.
 			if len(payload) == 1 {
 				return nil, false, errWSProtocol
 			}
-			if len(payload) >= 2 && !validCloseCode(binary.BigEndian.Uint16(payload)) {
-				return nil, false, errWSProtocol
+			if len(payload) >= 2 {
+				if !validCloseCode(binary.BigEndian.Uint16(payload)) ||
+					!utf8.Valid(payload[2:]) {
+					return nil, false, errWSProtocol
+				}
 			}
 			return nil, false, io.EOF
 		case 0x9: // ping -> pong
@@ -211,13 +220,13 @@ func (c *wsConn) Read() ([]byte, bool, error) {
 }
 
 // validCloseCode reports whether a close status code is defined for the
-// wire: protocol codes 1000–1015 except the reserved 1004/1005/1006, or
-// application codes 3000–4999.
+// wire: protocol codes 1000–1014 except the reserved 1004/1005/1006, or
+// application codes 3000–4999. 1015 is reserved and must never appear.
 func validCloseCode(code uint16) bool {
 	switch {
 	case code >= 3000 && code <= 4999:
 		return true
-	case code >= 1000 && code <= 1015:
+	case code >= 1000 && code <= 1014:
 		return code != 1004 && code != 1005 && code != 1006
 	}
 	return false
@@ -226,9 +235,6 @@ func validCloseCode(code uint16) bool {
 func (c *wsConn) Write(payload []byte) error { return c.writeFrame(0x2, payload) }
 
 func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
-	if opcode != 0x8 && c.closing.Load() {
-		return errWSClosed
-	}
 	head := []byte{0x80 | opcode}
 	switch {
 	case len(payload) < 126:
@@ -240,24 +246,39 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	// The closure gate is rechecked under the write lock so a write
+	// already queued behind an in-flight frame can never reach the
+	// transport after closure begins.
+	if c.closing.Load() {
+		return errWSClosed
+	}
 	if _, err := c.conn.Write(head); err != nil {
+		c.desynced = true
 		return err
 	}
-	_, err := c.conn.Write(payload)
-	return err
+	if _, err := c.conn.Write(payload); err != nil {
+		c.desynced = true
+		return err
+	}
+	return nil
 }
 
 // Close sends a WebSocket close frame carrying the code and closes the
 // transport. Closure is not queued behind an in-flight write: expiring the
 // write deadline first unblocks a write stalled on a wedged peer, so
-// revocation and supersession always tear the socket down.
+// revocation and supersession always tear the socket down. A frame
+// interrupted mid-write leaves the stream desynced — the transport drops
+// outright instead of appending a close frame behind partial bytes.
 func (c *wsConn) Close(code int) error {
 	if c.closing.CompareAndSwap(false, true) {
 		_ = c.conn.SetWriteDeadline(time.Now())
-		var payload [2]byte
-		binary.BigEndian.PutUint16(payload[:], uint16(code))
-		_ = c.conn.SetWriteDeadline(time.Now().Add(closeWriteGrace))
-		_ = c.writeFrame(0x8, payload[:])
+		c.wmu.Lock()
+		if !c.desynced {
+			frame := []byte{0x88, 0x02, byte(code >> 8), byte(code)}
+			_ = c.conn.SetWriteDeadline(time.Now().Add(closeWriteGrace))
+			_, _ = c.conn.Write(frame)
+		}
+		c.wmu.Unlock()
 	}
 	return c.conn.Close()
 }

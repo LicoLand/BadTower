@@ -55,10 +55,17 @@ Lifecycle and publication status are authoritative in
 
 - Store identity: `badtower.station-mailbox.store.v1`, recorded in the root's
   `IDENTITY` marker file before Pebble opens. First-time initialization is
-  serialized on a `<dataRoot>.init-lock` sibling lock file and publishes the
-  marker atomically (write–fsync–rename), so a racing or interrupted
-  startup never leaves a partial marker that strands the root.
+  serialized on a `<dataRoot>/.init-lock` file inside the root — a mounted
+  data root needs no writable parent — and publishes the marker atomically
+  (write–fsync–rename on the target filesystem, then a directory fsync), so
+  a racing or interrupted startup never leaves a partial marker that
+  strands the root; leftover init artifacts are reclaimed on the next open.
 - Engine: Pebble v2.1.5 at the configured data root with one exclusive lock.
+- A storage fault Pebble declares fatal — a WAL or manifest write/sync
+  failure — is latched: the faulting request and every later operation
+  report transient storage failure until a supervised restart reopens the
+  store. The client always receives a retryable answer; nothing durable is
+  decided by it.
 - Unknown store version fails closed; BadTower does not guess, import, rename,
   or convert retired state.
 
