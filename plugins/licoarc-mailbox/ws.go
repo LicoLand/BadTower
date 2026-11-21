@@ -252,8 +252,13 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	if c.closing.Load() {
 		return errWSClosed
 	}
-	if _, err := c.conn.Write(head); err != nil {
-		c.desynced = true
+	if n, err := c.conn.Write(head); err != nil {
+		// A write that failed before its first byte — for example one
+		// aborted by the deadline Close expires — left the stream in
+		// sync; only bytes that reached the wire corrupt it.
+		if n > 0 {
+			c.desynced = true
+		}
 		return err
 	}
 	if _, err := c.conn.Write(payload); err != nil {
