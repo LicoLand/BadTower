@@ -1697,6 +1697,41 @@ func TestAbortedMidFrameWriteDropsTransport(t *testing.T) {
 	<-conn.closed
 }
 
+// net.Conn may report the full byte count together with an error; the
+// frame then reached the wire complete, so the stream stayed in sync and
+// Close must still send the close frame even though the write returned
+// its error to the caller.
+func TestFullCountWriteErrorStillSendsCloseFrame(t *testing.T) {
+	conn := newGatedNetConn(0, 4, errors.New("broken pipe")) // the whole frame went out
+	c := &wsConn{conn: conn}
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- c.writeFrame(0x2, []byte{0xa1, 0x00}) }()
+	<-conn.started // the frame write holds the write lock inside Write
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- c.Close(closeMalformed) }()
+	<-conn.deadline // Close expired the deadline and now waits on the lock
+	close(conn.release)
+	if err := <-writeDone; err == nil {
+		t.Fatal("frame write hid the transport error")
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if c.desynced {
+		t.Fatal("complete frame marked the stream desynced")
+	}
+	<-conn.writes // the completed frame
+	select {
+	case w := <-conn.writes:
+		if want := []byte{0x88, 0x02, 0x03, 0xea}; !bytes.Equal(w, want) {
+			t.Fatalf("close frame %x, want %x", w, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("full-count write error suppressed the close frame")
+	}
+	<-conn.closed
+}
+
 // An empty frame — a bare Pong, for example — is complete in its single
 // write, so a zero-byte abort of that write left the stream in sync and
 // the close frame must still go out.
