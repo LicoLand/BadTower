@@ -46,14 +46,14 @@ business acknowledgement. Observation must not expose payloads, protocol
 content, keys, credentials, endpoint identifiers, machine identity, or raw
 runtime state.
 
-The current source implements a native Station Instance candidate and a
-partial Cluster consensus foundation: one deterministic mutation machine,
-64-partition placement, ownership fencing, bounded in-flight etcd/raft, durable restart
-replay, quorum failover, and authenticated peers. Dynamic Cluster lifecycle,
-full capacity/recovery evidence, and the Native Excellence Gate remain open.
+The current source implements a native Station Instance candidate: a
+Pebble-backed mailbox store behind the native HTTP contract with `btm1`
+admission and `btr1` revocation. The queue-lease-era Cluster realization was
+removed with the superseded contract; a mailbox-semantics Cluster route, full
+capacity/recovery evidence, and the Native Excellence Gate remain open.
 
 The repository also contains an isolated External Extension Contract and one
-separately built exact LicoArc Candidate adapter. They are quarantined candidate
+separately built `licoarc.mailbox.v1` plugin. They are quarantined candidate
 source: absent from the Core dependency graph and not production-admitted while
 Native Excellence remains open. Verification, release, support, and operation
 are independent and are not inferred. See [current status](docs/STATUS.md).
@@ -65,13 +65,13 @@ verification. Local implementation and verification do not claim publication.
 Run the service:
 
 ```sh
-badtower --config /path/to/badtower.station.v1.json
+badtower --config /path/to/badtower.station.config.v1.json
 ```
 
 Validate configuration:
 
 ```sh
-badtowerctl check-config --config /path/to/badtower.station.v1.json
+badtowerctl check-config --config /path/to/badtower.station.config.v1.json
 ```
 
 Run repository verification:
@@ -92,11 +92,8 @@ go build ./...
 - [Runbook](docs/RUNBOOK.md)
 - [Compatibility](docs/COMPATIBILITY.md)
 - [Standard node package](docs/functionality/NODE-PACKAGE.md)
-- [Station Instance acceptance](docs/functionality/STATION-INSTANCE-ACCEPTANCE.md)
-- [Station Cluster](docs/functionality/STATION-CLUSTER.md)
-- [Native Excellence Gate](docs/functionality/NATIVE-EXCELLENCE.md)
 - [External Extension Contract](docs/functionality/EXTERNAL-EXTENSION-CONTRACT.md)
-- [Exact LicoArc Candidate adapter](docs/protocols/LICOARC-CANDIDATE-ADAPTER.md)
+- [External plugin package](docs/functionality/EXTERNAL-PLUGIN-PACKAGE.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)

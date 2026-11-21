@@ -220,59 +220,15 @@ func decodeCanonical(raw []byte, target any) error {
 	return nil
 }
 
-const tarBlockSize = 512
-
-func expectedUSTARHeader(expected Entry) ([]byte, error) {
-	mode := parseMode(expected.Mode)
-	if mode == 0 {
-		return nil, ErrInvalidPackage
-	}
-	var encoded bytes.Buffer
-	writer := tar.NewWriter(&encoded)
-	header := &tar.Header{
-		Name:     expected.Path,
-		Mode:     mode,
-		Size:     expected.Bytes,
-		Typeflag: tar.TypeReg,
-		Uid:      0,
-		Gid:      0,
-		ModTime:  time.Unix(0, 0).UTC(),
-		Format:   tar.FormatUSTAR,
-	}
-	if err := writer.WriteHeader(header); err != nil || encoded.Len() != tarBlockSize {
-		return nil, ErrInvalidPackage
-	}
-	return encoded.Bytes(), nil
-}
-
-func tarPadding(size int64) int {
-	remainder := size % tarBlockSize
-	if remainder == 0 {
-		return 0
-	}
-	return int(tarBlockSize - remainder)
-}
-
-func allZero(content []byte) bool {
-	var combined byte
-	for _, value := range content {
-		combined |= value
-	}
-	return combined == 0
-}
-
 func verifyArchive(source io.Reader, manifest Manifest) error {
 	limited := &io.LimitedReader{R: source, N: maxArchiveBytes + 1}
 	hash := sha256.New()
 	counted := &countingReader{reader: io.TeeReader(limited, hash)}
+	archive := tar.NewReader(counted)
 	var descriptorBytes []byte
 	for index, expected := range manifest.Entries {
-		var actualHeader [tarBlockSize]byte
-		if _, err := io.ReadFull(counted, actualHeader[:]); err != nil {
-			return ErrInvalidPackage
-		}
-		expectedHeader, err := expectedUSTARHeader(expected)
-		if err != nil || !bytes.Equal(actualHeader[:], expectedHeader) {
+		header, err := archive.Next()
+		if err != nil || header.Name != expected.Path || header.Mode != parseMode(expected.Mode) || header.Size != expected.Bytes || header.Typeflag != tar.TypeReg || header.Uid != 0 || header.Gid != 0 || !header.ModTime.Equal(time.Unix(0, 0).UTC()) {
 			return ErrInvalidPackage
 		}
 		entryHash := sha256.New()
@@ -281,30 +237,21 @@ func verifyArchive(source io.Reader, manifest Manifest) error {
 		if index == 0 {
 			entryTarget = io.MultiWriter(entryHash, &descriptor)
 		}
-		written, err := io.CopyN(entryTarget, counted, expected.Bytes)
+		written, err := io.Copy(entryTarget, archive)
 		if err != nil || written != expected.Bytes || hex.EncodeToString(entryHash.Sum(nil)) != expected.SHA256 {
-			return ErrInvalidPackage
-		}
-		padding := tarPadding(expected.Bytes)
-		var paddingBytes [tarBlockSize]byte
-		if _, err := io.ReadFull(counted, paddingBytes[:padding]); err != nil || !allZero(paddingBytes[:padding]) {
 			return ErrInvalidPackage
 		}
 		if index == 0 {
 			descriptorBytes = append([]byte(nil), descriptor.Bytes()...)
 		}
 	}
-	var endBlocks [tarBlockSize * 2]byte
-	if _, err := io.ReadFull(counted, endBlocks[:]); err != nil || !allZero(endBlocks[:]) {
-		return ErrInvalidPackage
-	}
-	var trailing [1]byte
-	if count, err := counted.Read(trailing[:]); count != 0 || err != io.EOF {
+	if _, err := archive.Next(); err != io.EOF {
 		return ErrInvalidPackage
 	}
 	if limited.N == 0 || counted.read != manifest.Archive.Bytes || hex.EncodeToString(hash.Sum(nil)) != manifest.Archive.SHA256 {
 		return ErrInvalidPackage
 	}
+	var trailing [1]byte
 	if count, err := source.Read(trailing[:]); count != 0 || err != io.EOF {
 		return ErrInvalidPackage
 	}

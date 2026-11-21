@@ -19,7 +19,7 @@ func TestCoreFirewallImportGraph(t *testing.T) {
 		t.Fatalf("go list: %v", err)
 	}
 	for _, forbidden := range []string{
-		"/plugins/", "/pkg/extension/", "/internal/pluginpackage", "licoarc-candidate",
+		"/plugins/", "/pkg/extension/", "/internal/pluginpackage", "licoarc-mailbox",
 	} {
 		if strings.Contains(string(output), forbidden) {
 			t.Fatalf("native Station dependency graph contains %q", forbidden)
@@ -30,7 +30,7 @@ func TestCoreFirewallImportGraph(t *testing.T) {
 func TestPackageBoundaryBuildsSeparateProcesses(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	for _, target := range []string{"./cmd/badtower", "./plugins/licoarc-candidate/cmd/badtower-licoarc-candidate"} {
+	for _, target := range []string{"./cmd/badtower", "./plugins/licoarc-mailbox/cmd/badtower-licoarc-mailbox"} {
 		command := exec.Command("go", "list", "-f", "{{.Name}}", target)
 		command.Dir = root
 		output, err := command.Output()
@@ -47,8 +47,7 @@ func TestNativeExcellenceSourceBoundary(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
 	for _, relative := range []string{
-		"internal/stationcore/machine.go", "internal/stationcluster/member_runtime.go",
-		"internal/stationcluster/raftlog.go", "internal/stationcluster/peer_transport.go",
+		"internal/mailbox/store.go", "internal/mailbox/http.go",
 		"contracts/extension/v1/plugin-descriptor.schema.json", "tools/extension-harness/harness.go",
 	} {
 		if info, err := os.Stat(filepath.Join(root, relative)); err != nil || info.IsDir() {
@@ -57,6 +56,11 @@ func TestNativeExcellenceSourceBoundary(t *testing.T) {
 	}
 	for _, relative := range []string{
 		"internal/httpapi", "internal/profile", "internal/station", "internal/plugin", "internal/plugins",
+		// The retired gRPC queue-lease contract path: one canonical native
+		// contract (internal/mailbox) is the only Station surface.
+		"api", "gen", "internal/stationcore", "internal/nativeapi",
+		"internal/stationcluster", "internal/clusterapi", "internal/acceptance",
+		"plugins/licoarc-candidate", "web/station-overview",
 	} {
 		if _, err := os.Stat(filepath.Join(root, relative)); !os.IsNotExist(err) {
 			t.Fatalf("retired or in-process boundary exists: %s", relative)
@@ -67,7 +71,7 @@ func TestNativeExcellenceSourceBoundary(t *testing.T) {
 func TestRuntimeDependencyAbsence(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	command := exec.Command("rg", "-n", "LicoArc/|licoarc\\.bundle|conformance/v1/transport", "plugins/licoarc-candidate", "--glob", "!**/*_test.go", "--glob", "!**/testdata/**")
+	command := exec.Command("rg", "-n", "LicoArc/|licoarc\\.bundle|conformance/v1/transport", "plugins/licoarc-mailbox", "--glob", "!**/*_test.go", "--glob", "!**/testdata/**")
 	command.Dir = root
 	output, err := command.CombinedOutput()
 	if err == nil {

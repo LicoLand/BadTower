@@ -31,24 +31,11 @@ publication claim.
   `badtower.station.config.v1` configuration surface.
 - [Standard node package](functionality/NODE-PACKAGE.md) — deterministic
   packaging, detached signature, bounded verification, and receipt behavior.
-- [Station Instance acceptance](functionality/STATION-INSTANCE-ACCEPTANCE.md) —
-  plugin-free fast, load, soak, fault, and recovery gates.
-- [Station Cluster](functionality/STATION-CLUSTER.md) — production assembly,
-  durable consensus and recovery, operator lifecycle, and open capacity
-  evidence.
-- [Native Excellence Gate](functionality/NATIVE-EXCELLENCE.md) — hard evidence
-  prerequisite and current unaccepted state.
 - [External Extension Contract](functionality/EXTERNAL-EXTENSION-CONTRACT.md) —
   closed descriptor, scoped native access, budgets, and process firewall.
 - [External plugin package](functionality/EXTERNAL-PLUGIN-PACKAGE.md) —
   deterministic descriptor/binary archive and detached verification.
-- [Exact LicoArc Candidate adapter](protocols/LICOARC-CANDIDATE-ADAPTER.md) —
-  pinned binding, carrier, state, trust, and admission boundaries.
-- [Cluster capacity candidate](capacity/cluster-general-v1.json) — implemented
-  ceilings and explicit missing evidence.
-- [Station Instance capacity candidate](capacity/single-node-general-v1.json) —
-  bounded workload and truthful terminal-throughput measurement semantics.
-- [Examples](examples/README.md) — synthetic native gRPC and `badtowerctl`
+- [Examples](examples/README.md) — synthetic native HTTP station and `badtowerctl`
   walkthrough.
 - [Architecture decision records](adrs/README.md) — ADR index and rules.
 

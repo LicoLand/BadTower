@@ -10,35 +10,54 @@ Lifecycle and publication status are authoritative in
 - The implemented executable entry is `badtower --config <path>` or a binary
   built from `cmd/badtower`.
 - The Native Station Contract is the service compatibility surface:
-  `badtower.station.v1` over gRPC/HTTP2. Internal Go packages are not a client
-  SDK contract; use generated bindings or `badtowerctl`.
+  the mailbox native contract over HTTP (`/v1/native/*`, `btm1` credentials).
+  Internal Go packages are not a client SDK contract; use `pkg/extension/v1`
+  or `badtowerctl`.
 
 ## Native Station Contract
 
-- Service package: `badtower.station.v1`; service name:
-  `badtower.station.v1.Station`.
-- RPCs: `Reserve`, `Submit`, `Claim`, `Settle`, and `GetCapacity`.
-- Health: standard `grpc.health.v1.Health`.
-- Transport: TLS 1.3 with ALPN `h2` on TCP, or Unix socket mode with mode
-  `0600`; bearer credentials on every data-plane RPC.
-- Unknown service or version returns gRPC `UNIMPLEMENTED`.
-- Additive optional Protobuf fields with old default behavior are allowed in
-  v1; removed tags and names are reserved; semantic change requires `v2`.
+- Routes: `POST /v1/native/reserve`, `POST /v1/native/submit`,
+  `POST /v1/native/claim`, `POST /v1/native/settle`,
+  `GET /v1/native/capacity`, `GET /v1/native/version`, `POST /v1/revoke`,
+  and `GET /healthz`.
+- Admission: `Authorization: Bearer btm1.<…>` credentials on every
+  `/v1/native/*` call; `/v1/revoke` accepts a `btr1` HMAC body;
+  `/healthz` is unauthenticated liveness.
+- Request and response bodies are fixed opaque binary fields
+  (`application/octet-stream`); there is no text surface and no content
+  negotiation.
+- Transport: TLS on TCP, or Unix socket mode; a cleartext TCP listener
+  requires explicit `allowPlaintext` configuration. Stale-socket cleanup and
+  bind are serialized on a `<socketPath>.lock` sibling lock file so racing
+  startups cannot unlink each other's live listener.
+- Unknown routes or malformed bodies are refused at the HTTP surface.
+- `403` is a stable refusal of the mailbox itself — unbound, revoked, or a
+  closed bind window. `503` reports transient storage failure, is safe to
+  retry, and decides nothing durable.
+- `GET /v1/native/version` reports the contract compatibility identifier;
+  additive compatible behavior advances revision, semantic change requires a
+  new major.
 - The contract carries only fixed protocol-neutral transport fields. Arbitrary
   protocol metadata cannot enter Core APIs or persistent state.
 
 ## Configuration
 
 - Process configuration schema: `badtower.station.config.v1`.
-- Capacity profile: `single-node-general-v1`.
-- Data root default: `data/station-core-v1`.
+- Configuration contains `dataRoot` (default `data/mailbox-v1`), the required
+  `stationKeyFile`, the optional `mailboxCapacityBytes` ceiling, and one
+  `transport` block (`tcp` with `listen` plus TLS material or explicit
+  `allowPlaintext`, or `unix` with `socketPath`).
 - Retired paths and store identities (`data/badtower.db`,
   `badtower.station-store.v1`) are rejected; BadTower initializes only current
   native state.
 
 ## Storage
 
-- Store identity: `badtower.station-core.store.v2`.
+- Store identity: `badtower.station-mailbox.store.v1`, recorded in the root's
+  `IDENTITY` marker file before Pebble opens. First-time initialization is
+  serialized on a `<dataRoot>.init-lock` sibling lock file and publishes the
+  marker atomically (write–fsync–rename), so a racing or interrupted
+  startup never leaves a partial marker that strands the root.
 - Engine: Pebble v2.1.5 at the configured data root with one exclusive lock.
 - Unknown store version fails closed; BadTower does not guess, import, rename,
   or convert retired state.
@@ -51,7 +70,7 @@ Lifecycle and publication status are authoritative in
 - The deterministic `tar+gzip` archive contains only `bin/badtower` and
   `LICENSE`; their paths, modes, byte counts, and SHA-256 digests are bound by
   the signed canonical manifest.
-- `stationStoreFormat` records `badtower.station-core.store.v2`. It is not a
+- `stationStoreFormat` records `badtower.station-mailbox.store.v1`. It is not a
   downgrade, cross-version migration, or rollback guarantee.
 - Signatures use detached Ed25519 verification with an explicit public-key
   identifier. Private key handling and publication authorization remain
@@ -65,16 +84,19 @@ Lifecycle and publication status are authoritative in
 - Contract range: exactly `1.0.0` for this candidate.
 - Package schema: `badtower.external-plugin-package.v1`.
 - The descriptor, SDK conventions, harness, package, and every plugin remain
-  external to Core and are not part of `badtower.station.v1` compatibility.
+  external to Core and are not part of the mailbox native contract
+  compatibility.
 
-## Exact LicoArc Candidate adapter
+## LicoArc mailbox plugin candidate
 
-The separately built `badtower-licoarc-candidate` process pins only
-`licoarc.protocol-line.v1`, line `licoarc.v1`, Candidate lifecycle, and
-`licoarc.https-transport.v1` with the source digests recorded in
-[`protocols/LICOARC-CANDIDATE-ADAPTER.md`](protocols/LICOARC-CANDIDATE-ADAPTER.md).
-It accepts no alternate line, profile, lifecycle, runtime bundle, translation,
-or downgrade. This implemented source boundary is not production-admitted,
+The separately built `badtower-licoarc-mailbox` process serves exactly
+`licoarc.mailbox.v1`: a WebSocket listener requiring the `licoarc.mailbox.v1`
+subprotocol and a verified `btm1` upgrade credential, carrying closed
+deterministic-CBOR frames (challenge/hello/ready, send/result,
+deliver/ack/drained) with Ed25519 hello binding. It forwards the caller's own
+credential on every native contract call and holds only the station key for
+credential verification. It accepts no alternate line, translation, or
+downgrade. This implemented source boundary is not production-admitted,
 published, supported, or operated while Native Excellence remains open.
 
 A2A, ACP, and MCP remain unimplemented optional plans.

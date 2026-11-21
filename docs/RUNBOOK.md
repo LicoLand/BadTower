@@ -7,8 +7,8 @@ This runbook covers routine verification and service-local operation.
 
 - Go 1.26 or newer, as declared in `go.mod`.
 - A clean checkout of the repository.
-- One strict `badtower.station.config.v1` file with namespace credentials,
-  transport, health, and metrics listeners.
+- One strict `badtower.station.config.v1` file with a station key file and one
+  transport listener.
 
 ## Routine verification
 
@@ -31,27 +31,36 @@ test -z "$(gofmt -l .)"
 Validate configuration before starting the service:
 
 ```sh
-badtowerctl check-config --config /path/to/badtower.station.v1.json
+badtowerctl check-config --config /path/to/badtower.station.config.v1.json
 ```
 
 Configuration is explicit, bounded, and fail closed. Unknown fields, retired
-data roots, invalid namespace or credential shapes, and non-loopback listeners
-without explicit allowance stop startup instead of being coerced.
+data roots, missing station key material, and invalid transport shapes stop
+startup instead of being coerced.
 
-Generate a namespace bearer credential (mode `0600` output):
+Generate the station key (mode `0600` output of 64 lowercase hex):
 
 ```sh
-badtowerctl credential generate --output /path/to/credential.txt
+badtowerctl station-key generate --output /path/to/station-key.hex
 ```
 
-Map the raw token to a credential digest and bind it in the namespace section
-of the configuration file. Credentials are never accepted from argv or
-environment variables.
+Point `stationKeyFile` at it in the configuration file, then mint caller
+credentials for each mailbox id:
+
+```sh
+badtowerctl credential mint \
+  --key-file /path/to/station-key.hex \
+  --mailbox-id <32 lowercase hex> \
+  --not-after <unix seconds> \
+  --output /path/to/credential.txt
+```
+
+Credentials are never accepted from argv or environment variables.
 
 ## Starting the service
 
 ```sh
-badtower --config /path/to/badtower.station.v1.json
+badtower --config /path/to/badtower.station.config.v1.json
 ```
 
 The default configuration uses loopback listeners and Unix socket transport to
@@ -62,48 +71,52 @@ not end-to-end delivery evidence.
 
 ## Native client operations
 
-Use `badtowerctl` against the configured gRPC transport with a mode-`0600`
-credential file:
+Use `badtowerctl native` against the configured native HTTP transport with a
+mode-`0600` credential file:
 
 ```sh
-badtowerctl reserve \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native reserve \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_AAAAAAAAAAAAAAAAAAAAAA \
-  --ttl-ms 86400000
+  --subject <64 lowercase hex>
 
-badtowerctl submit \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native submit \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_BBBBBBBBBBBBBBBBBBBBBB \
-  --address-id sa_CCCCCCCCCCCCCCCCCCCCCC \
-  --payload-file /path/to/payload.bin \
-  --ttl-ms 3600000
+  --handle <64 lowercase hex: mailbox id ‖ tag> \
+  --packet-file /path/to/packet.bin
 
-badtowerctl claim \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native claim \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_DDDDDDDDDDDDDDDDDDDDDD \
-  --address-id sa_CCCCCCCCCCCCCCCCCCCCCC \
-  --max-units 128 \
-  --max-bytes 4194304 \
-  --visibility-timeout-ms 60000 \
-  --wait-timeout-ms 5000
+  --limit 16 --sequences 1,2
 
-badtowerctl settle \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native settle \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_EEEEEEEEEEEEEEEEEEEEEE \
-  --claim-id dc_FFFFFFFFFFFFFFFFFFFFFF \
-  --claim-epoch 1
+  --sequences 3,4
 
-badtowerctl capacity \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native capacity \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --credential-file /path/to/credential.txt
+
+badtowerctl native version \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
   --credential-file /path/to/credential.txt
 ```
 
-All request, address, unit, and claim identifiers must match the native ID
-patterns enforced by the contract.
+Use `--ca-file` instead of `--socket` for a TCP listener with a private CA.
+Revoke a mailbox through the operator surface:
+
+```sh
+badtowerctl revoke \
+  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --key-file /path/to/station-key.hex \
+  --mailbox-id <32 lowercase hex>
+```
+
+All subject, handle, and mailbox identifiers must match the fixed hex shapes
+enforced by the contract.
 
 ## Standard node package verification
 
@@ -128,13 +141,9 @@ publication.
 
 ## Health and shutdown
 
-Standard gRPC health probes the configured health listener. Readiness falls
-before drain; new Reserve, Submit, and Claim RPCs stop during drain; Settle
-remains available for a bounded window; hard stop follows the closed lifecycle
-deadlines.
-
-`SIGINT` and `SIGTERM` trigger bounded graceful shutdown. Expired state is
-reclaimed incrementally while the service runs.
+`/healthz` probes the configured native listener. `SIGINT` and `SIGTERM`
+trigger a bounded graceful shutdown: the HTTP surface stops accepting and the
+mailbox store closes durably.
 
 ## External extension candidate verification
 
@@ -153,18 +162,26 @@ binary so the SHA-256 field cannot become stale. Keep config, credentials,
 signing keys, state roots, runtime data, and protocol corpora outside the
 descriptor and archive. A successful local receipt is not publication.
 
-## Exact LicoArc Candidate adapter
+## LicoArc mailbox plugin
 
-The adapter is a separate process and remains production-quarantined while the
+The plugin is a separate process and remains production-quarantined while the
 Native Excellence Gate is open. Focused verification is:
 
 ```sh
-go test -race ./plugins/licoarc-candidate/...
-go build -trimpath ./plugins/licoarc-candidate/cmd/badtower-licoarc-candidate
+go test -race ./plugins/licoarc-mailbox/...
+go build -trimpath ./plugins/licoarc-mailbox/cmd/badtower-licoarc-mailbox
 ```
 
-Its strict external config owns the TLS 1.3 listener certificate, scoped native
-endpoint and bearer, opaque namespace, independent Pebble state root, Ed25519
-Station-statement key, and descriptor validity bound. Never place that config,
-credential, private key, or state in the plugin package or a verification
-receipt.
+It runs with four flags: `--station-endpoint` (required; an absolute
+`http://` or `https://` native contract base URL matching the station's
+configured listener — there is no default), `--station-socket` (optional;
+the unix socket path of a `unix`-mode station listener — pair it with an
+`http://localhost`-style endpoint), `--station-key-file` (the same
+mode-`0600` station key the station verifies), and `--listen` (the
+WebSocket listen address). Unsupported endpoint forms are rejected before
+the listener opens. The listener requires the
+`licoarc.mailbox.v1` subprotocol and a verified `btm1` bearer credential;
+the plugin forwards that caller credential on every native contract call.
+It holds no durable state of its own. Never place the
+station key, a credential, or private key material in the plugin package or a
+verification receipt.

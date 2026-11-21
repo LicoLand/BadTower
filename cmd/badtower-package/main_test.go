@@ -38,7 +38,7 @@ func TestPackageManifestProjectsNativeStoreIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	const want = "badtower.station-core.store.v2"
+	const want = "badtower.station-mailbox.store.v1"
 	if created.StationStoreFormat != want {
 		t.Fatalf("receipt stationStoreFormat = %q, want %q", created.StationStoreFormat, want)
 	}

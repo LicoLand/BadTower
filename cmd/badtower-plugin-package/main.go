@@ -85,9 +85,9 @@ func descriptor(arguments []string) error {
 		SchemaVersion: extension.SchemaVersion, PluginID: *pluginID, ArtifactVersion: *artifactVersion,
 		ConfigurationSchema: *configurationSchema, LocalStateSchema: *localStateSchema,
 		ExternalProtocol: extension.ExternalProtocol{Identity: *protocolIdentity, Line: *protocolLine, Lifecycle: *protocolLifecycle},
-		Contract:         extension.ContractRange{Minimum: extension.ContractVersion, Maximum: extension.ContractVersion},
+		Contract:         extension.ContractRange{Minimum: extension.DescriptorContractVersion, Maximum: extension.DescriptorContractVersion},
 		Listener:         extension.Listener{Owner: "external-plugin", Transport: *listenerTransport},
-		NativeScope:      extension.NativeScope{NamespaceMode: "one-opaque-namespace", CredentialMode: "scoped-native-caller"},
+		NativeScope:      extension.NativeScope{NamespaceMode: extension.NamespaceModeCallerMailbox, CredentialMode: extension.CredentialModeCallerBTM1},
 		Budgets: extension.Budgets{
 			MaxConcurrentCalls: uint32(*maxConcurrent), MaxQueuedCalls: uint32(*maxQueued),
 			MaxRequestBytes: *maxRequestBytes, MaxStateBytes: *maxStateBytes, MaxMetricSeries: uint32(*maxMetricSeries),

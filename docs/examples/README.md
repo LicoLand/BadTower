@@ -1,117 +1,129 @@
 # Examples
 
 All examples use synthetic values maintained in this repository.
-The walkthrough exercises the native gRPC Station Contract through
+The walkthrough exercises the mailbox native HTTP contract through
 `badtowerctl`. It is not an endpoint-product integration contract or a
 protocol-publication claim.
 
 ## Example configuration
 
 Create a strict `badtower.station.config.v1` file. This synthetic example uses
-Unix socket transport and loopback auxiliary listeners:
+Unix socket transport:
 
 ```json
 {
   "schema": "badtower.station.config.v1",
-  "profile": "single-node-general-v1",
-  "dataRoot": "data/station-core-v1",
+  "dataRoot": "data/mailbox-v1",
+  "stationKeyFile": "/path/to/station-key.hex",
   "transport": {
     "mode": "unix",
-    "socketPath": "/run/badtower/native.sock"
-  },
-  "health": {
-    "listen": "127.0.0.1:7444",
-    "allowNonLoopback": false
-  },
-  "metrics": {
-    "listen": "127.0.0.1:7445",
-    "allowNonLoopback": false
-  },
-  "namespaces": [
-    {
-      "id": "ns_AAAAAAAAAAAAAAAAAAAAAA",
-      "credentials": [
-        {
-          "sha256": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
-          "notBefore": "2026-07-15T00:00:00Z",
-          "notAfter": "2026-08-14T23:59:59Z"
-        }
-      ]
-    }
-  ]
+    "socketPath": "/tmp/badtower-example.sock"
+  }
 }
 ```
 
-Generate a bearer credential, compute its SHA-256 digest, and replace the
-synthetic digest above before use.
+Generate the 32-byte station key (mode `0600` output of 64 lowercase hex):
+
+```sh
+badtowerctl station-key generate --output /path/to/station-key.hex
+```
 
 Validate the configuration:
 
 ```sh
-badtowerctl check-config --config /path/to/badtower.station.v1.json
+badtowerctl check-config --config /path/to/badtower.station.config.v1.json
+```
+
+Mint a `btm1` caller credential for one mailbox id (32 lowercase hex):
+
+```sh
+badtowerctl credential mint \
+  --key-file /path/to/station-key.hex \
+  --mailbox-id 00112233445566778899aabbccddeeff \
+  --not-after 1893456000 \
+  --output /path/to/credential.txt
 ```
 
 ## Start a local station
 
 ```sh
-badtower --config /path/to/badtower.station.v1.json
+badtower --config /path/to/badtower.station.config.v1.json
 ```
 
 ## Native walkthrough
 
-Reserve a Station Address:
+Bind a subject permanently to the mailbox:
 
 ```sh
-badtowerctl reserve \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native reserve \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_AAAAAAAAAAAAAAAAAAAAAA \
-  --ttl-ms 86400000
+  --subject 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 ```
 
-Submit an opaque Transport Unit:
+Submit an opaque packet addressed to the bound mailbox by handle — the
+handle is 64 lowercase hex: the 32-hex mailbox id followed by a 32-hex tag:
 
 ```sh
-badtowerctl submit \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native submit \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_BBBBBBBBBBBBBBBBBBBBBB \
-  --address-id sa_CCCCCCCCCCCCCCCCCCCCCC \
-  --payload-file /path/to/synthetic-payload.bin \
-  --ttl-ms 3600000
+  --handle 00112233445566778899aabbccddeefff1e2d3c4b5a69788796a5b4c3d2e1f00 \
+  --packet-file /path/to/synthetic-packet.bin
 ```
 
-Claim a bounded batch:
+Claim a bounded batch of the caller's own packets (the caller is the target
+mailbox for its own queue):
 
 ```sh
-badtowerctl claim \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native claim \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_DDDDDDDDDDDDDDDDDDDDDD \
-  --address-id sa_CCCCCCCCCCCCCCCCCCCCCC \
-  --max-units 128 \
-  --max-bytes 4194304 \
-  --visibility-timeout-ms 60000 \
-  --wait-timeout-ms 5000
+  --limit 16
 ```
 
-Settle the claim:
+`--sequences` lists already-claimed-but-unacked sequence numbers to exclude
+from redelivery on a repeat claim.
+
+Settle acknowledged packets:
 
 ```sh
-badtowerctl settle \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native settle \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
   --credential-file /path/to/credential.txt \
-  --request-id rq_EEEEEEEEEEEEEEEEEEEEEE \
-  --claim-id dc_FFFFFFFFFFFFFFFFFFFFFF \
-  --claim-epoch 1
+  --sequences 1,2,3
 ```
 
 Inspect capacity:
 
 ```sh
-badtowerctl capacity \
-  --config /path/to/badtower.station.v1.json \
+badtowerctl native capacity \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
   --credential-file /path/to/credential.txt
+```
+
+Report the contract version:
+
+```sh
+badtowerctl native version \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
+  --credential-file /path/to/credential.txt
+```
+
+Revoke a mailbox with the station key (`btr1` body minted internally):
+
+```sh
+badtowerctl revoke \
+  --endpoint http://localhost \
+  --socket /tmp/badtower-example.sock \
+  --key-file /path/to/station-key.hex \
+  --mailbox-id 00112233445566778899aabbccddeeff
 ```
 
 ## Verification

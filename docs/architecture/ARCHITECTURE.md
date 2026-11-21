@@ -24,8 +24,9 @@ flowchart LR
 ```
 
 The plugin arrows describe an external process boundary, not Core imports. The
-current source includes one isolated Candidate adapter, but it is quarantined
-from production admission while the Native Excellence Gate remains open.
+current source includes one separately packaged `licoarc.mailbox.v1` adapter,
+but it is quarantined from production admission while the Native Excellence
+Gate remains open.
 
 ## Approved maturity order
 
@@ -94,7 +95,7 @@ endpoint identities, cryptographic state, or business acknowledgements.
    store, and expiry uses an indexed schedule rather than periodic global
    scans.
 7. **Fair progress.** A bounded, evidence-backed scheduler prevents one hot
-   namespace or maintenance stream from starving another.
+   mailbox or maintenance stream from starving another.
 8. **Incremental maintenance.** Cleanup, compaction, snapshot, restore, repair,
    and rebalance yield to declared foreground budgets.
 9. **Privacy-minimal operation.** Observation excludes payloads, protocol
@@ -162,8 +163,8 @@ unchanged.
 
 The optional planned plugins are LicoArc, A2A, ACP, and MCP. Each has its own
 artifact, listener, protocol implementation, config, optional bounded local
-state, native namespace, resource budget, metrics, tests, version, release,
-support, and operation.
+state, native mailbox scope, resource budget, metrics, tests, version,
+release, support, and operation.
 
 The LicoArc plugin is solely BadTower work. LicoArc supplies general protocol
 materials to all implementers but owes no BadTower adapter, validator,
@@ -186,23 +187,20 @@ protocol-aware.
 
 | Component | Current responsibility |
 | --- | --- |
-| `cmd/badtower` | Loads strict configuration, opens the Station Core, serves gRPC, health, and metrics, and shuts down |
-| `cmd/badtowerctl` | Configuration validation, credential generation, and native RPC harness commands |
-| `internal/nativeapi` | gRPC Station service, bearer authentication, health, metrics, lifecycle, and `StationFailure` mapping |
-| `internal/stationcore` | Pebble-backed Reserve, Submit, Claim, Settle, capacity, scheduling, expiry, idempotency, and lifecycle |
-| `internal/stationcluster` | Shared deterministic mutation commands, 64-partition placement, ownership epochs, bounded durable etcd/raft member runtime, restart replay, failover, and mTLS peer transport |
-| `api/badtower/station/v1` and `gen/go/badtower/station/v1` | Native Station Contract Protobuf and generated bindings |
+| `cmd/badtower` | Loads strict `badtower.station.config.v1` configuration, opens the mailbox store, serves the native HTTP contract and `/healthz`, and shuts down |
+| `cmd/badtowerctl` | Configuration validation, station key and credential minting, and native HTTP harness commands |
+| `internal/mailbox` | Pebble mailbox store and native HTTP contract: `btm1` admission, `btr1` revocation, reserve/submit/claim/settle/capacity/version |
 | `internal/nodepackage` and `cmd/badtower-package` | Deterministic package, strict manifest, detached signature, bounded verification, and privacy-safe receipt |
 | `contracts/extension/v1`, `pkg/extension/v1`, and `tools/extension-harness` | External-only closed descriptor, minimal scoped client conventions, resource budgets, and synthetic isolation harness |
 | `internal/pluginpackage` and `cmd/badtower-plugin-package` | External package descriptor generation, deterministic archive, detached signature, bounded verification, and privacy-safe receipt |
-| `plugins/licoarc-candidate` | Separate exact LicoArc Candidate process, carrier, mapping, local state, and tests; absent from the Core dependency graph |
+| `plugins/licoarc-mailbox` | Separate `licoarc.mailbox.v1` process: WebSocket listener, deterministic-CBOR frames, Ed25519 hello binding, and tests; absent from the Core dependency graph |
 
-The current source implements a native Station Instance candidate and the
-static durable consensus foundation of a Station Cluster. Dynamic membership,
-rebalance, coordinated recovery, process assembly, and exact Cluster capacity
-evidence remain open, so Native Excellence is not accepted. External contract
-and exact LicoArc Candidate source is isolated and testable but remains
-quarantined from production admission until that gate closes.
+The current source implements a native Station Instance candidate. The
+queue-lease-era Cluster realization was removed with the superseded contract;
+a mailbox-semantics Cluster rebuild is decided but not implemented, so Native
+Excellence is not accepted. The External Extension Contract and the `licoarc.mailbox.v1`
+plugin source are isolated and testable but remain quarantined from
+production admission until that gate closes.
 
 ## Native migration
 
@@ -225,11 +223,11 @@ ADR is not recorded until a durable decision is implemented and verified.
 
 ## Current failure model
 
-The native candidate fails closed on invalid configuration, retired data roots,
-unknown store identity, authentication failure, malformed IDs, quota and
-capacity exhaustion, stale claim epochs, expired addresses and units, clock
-unsafe conditions, and overload. Failures map to the closed `StationFailure`
-taxonomy and gRPC status codes defined by the native contract.
+The native candidate fails closed on invalid configuration, missing station
+key material, unknown store identity, credential verification failure,
+malformed admission bodies, unbound or revoked mailboxes, per-mailbox
+capacity exhaustion, and transport misuse. Submit failures map to the closed
+outcome and reason vocabulary defined by the native contract.
 
 Current implementation, verification, release, support, and operation remain
 authoritative only in [`../STATUS.md`](../STATUS.md).

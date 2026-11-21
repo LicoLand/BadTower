@@ -1,0 +1,600 @@
+// Package mailbox implements the protocol-neutral per-mailbox store of the
+// BadTower native contract: one opaque, permanent mailbox per 16-byte station
+// mailbox id. A mailbox exists after its first successful Reserve records one
+// fixed-size opaque subject identifier supplied by the caller; the store does
+// not know what the identifier is and never compares it against a protocol. A
+// different identifier later is refused.
+//
+// Packet rows are durable and leave only through Settle or Revoke: delivery is
+// at-least-once, Claim replays unsettled packets in sequence order, and Revoke
+// destroys the mailbox and refuses it forever. Received data carries no TTL and
+// never expires on its own; custody ends at settlement.
+//
+// The store owns only storage semantics — connections, listeners and frame
+// grammars belong to whoever composes it.
+package mailbox
+
+import (
+	"crypto/subtle"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/cockroachdb/pebble/v2"
+
+	"github.com/LicoLand/BadTower/internal/filelock"
+)
+
+const (
+	// MailboxIDBytes is the fixed station mailbox id size.
+	MailboxIDBytes = 16
+	// SubjectBytes is the fixed opaque subject identifier size.
+	SubjectBytes = 32
+	// HandleBytes is the fixed packet handle size (mailbox id ‖ tag).
+	HandleBytes = 32
+	// MaxPacketBytes is the implementation ceiling for one packet body.
+	MaxPacketBytes = 524288
+	// InFlightWindow is the largest claim limit the contract admits.
+	InFlightWindow = 16
+)
+
+// ReserveResult classifies one Reserve attempt.
+type ReserveResult int
+
+const (
+	ReserveBound ReserveResult = iota
+	ReserveSubjectMismatch
+	ReserveRevoked
+	ReserveBindWindowClosed
+)
+
+// SubmitOutcome classifies one Submit attempt.
+type SubmitOutcome int
+
+const (
+	SubmitAccepted SubmitOutcome = iota
+	SubmitRejected
+	SubmitTransient
+)
+
+// SubmitReason classifies a non-accepted Submit outcome.
+type SubmitReason int
+
+const (
+	SubmitReasonNone SubmitReason = iota
+	SubmitReasonTargetUnavailable
+	SubmitReasonMailboxFull
+	SubmitReasonInternalUnavailable
+)
+
+// SubmitResult is the stable outcome of one Submit.
+type SubmitResult struct {
+	Outcome SubmitOutcome
+	Reason  SubmitReason
+}
+
+// Packet is one stored packet row.
+type Packet struct {
+	Sequence uint64
+	Handle   [HandleBytes]byte
+	Body     []byte
+}
+
+// meta is the cached per-mailbox record. A mailbox with no durable rows is
+// unbound and unrevoked; a revoke tombstone keeps revoked set with no subject.
+type meta struct {
+	subject  []byte
+	revoked  bool
+	nextSeq  uint64
+	storedKB uint64 // logical stored packet bytes: Σ(8 + 32 + len(packet))
+	bound    bool
+}
+
+const (
+	flagRevoked  = 1
+	metaRowBytes = 1 + SubjectBytes + 8 + 8
+	// The measured storage figure a bound mailbox reports counts its meta
+	// record too, so a freshly bound mailbox already reports positive bytes.
+	metaOverheadBytes = metaRowBytes + 16
+)
+
+// Store persists every mailbox of one station in a single Pebble database.
+type Store struct {
+	db            *pebble.DB
+	capacityBytes uint64
+	now           func() int64
+	mu            sync.Mutex
+	metas         map[string]*meta
+}
+
+// Options configures one Store.
+type Options struct {
+	// CapacityBytes is the per-mailbox storage ceiling. Values <= 0 select a
+	// 1 GiB default, matching the mainline fallback.
+	CapacityBytes int64
+	// Now returns the current unix time in seconds; nil uses time.Now.
+	Now func() int64
+}
+
+const (
+	// StoreIdentity is the application-level store format marker; only a
+	// root carrying this exact identity opens.
+	StoreIdentity = "badtower.station-mailbox.store.v1"
+	// storeIdentityFile records StoreIdentity inside the store root.
+	storeIdentityFile = "IDENTITY"
+)
+
+// OpenStore opens or creates the durable mailbox store rooted at path. The
+// application-level identity is validated before Pebble touches the
+// directory: a fresh or still-empty root gains the marker, a marked root
+// opens, and any other non-empty directory — a retired Station root or an
+// unrecognized layout — is refused unmodified.
+func OpenStore(path string, opts Options) (*Store, error) {
+	if err := ensureStoreRoot(path); err != nil {
+		return nil, err
+	}
+	db, err := pebble.Open(path, &pebble.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("open mailbox store: %w", err)
+	}
+	capacity := opts.CapacityBytes
+	if capacity <= 0 {
+		capacity = 1_000_000_000
+	}
+	now := opts.Now
+	if now == nil {
+		now = func() int64 { return time.Now().Unix() }
+	}
+	return &Store{
+		db:            db,
+		capacityBytes: uint64(capacity),
+		now:           now,
+		metas:         make(map[string]*meta),
+	}, nil
+}
+
+// ensureStoreRoot enforces the store identity contract before pebble.Open:
+// a matching marker admits the root, an absent or empty root is initialized
+// with the marker, and a non-empty root without a matching marker is a
+// retired or unrecognized layout that is rejected without modification.
+// Initialization is serialized on a sibling lock file and the marker is
+// published atomically, so a racing or interrupted startup can never leave
+// a partial marker that strands the root.
+func ensureStoreRoot(path string) error {
+	ready, err := inspectStoreRoot(path)
+	if err != nil {
+		return err
+	}
+	if ready {
+		return nil
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	release, err := filelock.Lock(path + ".init-lock")
+	if err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	defer release()
+	ready, err = inspectStoreRoot(path)
+	if err != nil {
+		return err
+	}
+	if ready {
+		return nil
+	}
+	return publishStoreIdentity(path)
+}
+
+// inspectStoreRoot reports whether the root carries the store identity. A
+// mismarked marker or a non-empty root without one is refused unmodified —
+// a retired Station root or an unrecognized layout is never written to.
+func inspectStoreRoot(path string) (ready bool, err error) {
+	marker := filepath.Join(path, storeIdentityFile)
+	if content, err := os.ReadFile(marker); err == nil {
+		if string(content) == StoreIdentity+"\n" {
+			return true, nil
+		}
+		return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("open mailbox store: %w", err)
+	}
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open mailbox store: %w", err)
+	}
+	if len(entries) != 0 {
+		return false, fmt.Errorf("open mailbox store: %q is not a %s root", path, StoreIdentity)
+	}
+	return false, nil
+}
+
+// publishStoreIdentity writes the complete marker next to the root, fsyncs
+// it, and renames it into place — a rename is atomic, so a crash either
+// leaves no marker or the full marker, never a truncated one. The root
+// directory is then synced so the marker entry survives the crash too.
+func publishStoreIdentity(path string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".identity-*")
+	if err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(StoreIdentity + "\n"); err != nil {
+		tmp.Close()
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	if err := os.Rename(tmpName, filepath.Join(path, storeIdentityFile)); err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	if dir, err := os.Open(path); err == nil {
+		_ = dir.Sync()
+		dir.Close()
+	}
+	return nil
+}
+
+// Close flushes and closes the store.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+// CapacityBytes reports the configured per-mailbox storage ceiling.
+func (s *Store) CapacityBytes() uint64 {
+	return s.capacityBytes
+}
+
+func metaKey(id [MailboxIDBytes]byte) []byte {
+	key := make([]byte, 0, 18)
+	key = append(key, 'm')
+	key = append(key, id[:]...)
+	key = append(key, 'm')
+	return key
+}
+
+func packetPrefix(id [MailboxIDBytes]byte) []byte {
+	prefix := make([]byte, 0, 18)
+	prefix = append(prefix, 'm')
+	prefix = append(prefix, id[:]...)
+	prefix = append(prefix, 'p')
+	return prefix
+}
+
+func packetKey(id [MailboxIDBytes]byte, seq uint64) []byte {
+	key := packetPrefix(id)
+	var suffix [8]byte
+	binary.BigEndian.PutUint64(suffix[:], seq)
+	return append(key, suffix[:]...)
+}
+
+func encodeMeta(m *meta) []byte {
+	value := make([]byte, metaRowBytes)
+	if m.revoked {
+		value[0] = flagRevoked
+	}
+	if m.subject != nil {
+		copy(value[1:1+SubjectBytes], m.subject)
+	}
+	binary.BigEndian.PutUint64(value[1+SubjectBytes:1+SubjectBytes+8], m.nextSeq)
+	binary.BigEndian.PutUint64(value[1+SubjectBytes+8:], m.storedKB)
+	return value
+}
+
+func decodeMeta(value []byte) (*meta, error) {
+	if len(value) != metaRowBytes {
+		return nil, fmt.Errorf("mailbox meta row is %d bytes", len(value))
+	}
+	m := &meta{
+		revoked:  value[0]&flagRevoked != 0,
+		nextSeq:  binary.BigEndian.Uint64(value[1+SubjectBytes : 1+SubjectBytes+8]),
+		storedKB: binary.BigEndian.Uint64(value[1+SubjectBytes+8:]),
+	}
+	subject := value[1 : 1+SubjectBytes]
+	if !m.revoked {
+		m.subject = append([]byte(nil), subject...)
+		m.bound = true
+	}
+	if m.nextSeq == 0 {
+		m.nextSeq = 1
+	}
+	return m, nil
+}
+
+func (s *Store) loadMeta(id [MailboxIDBytes]byte) (*meta, error) {
+	cacheKey := string(id[:])
+	if m, ok := s.metas[cacheKey]; ok {
+		return m, nil
+	}
+	value, closer, err := s.db.Get(metaKey(id))
+	if err != nil {
+		if errors.Is(err, pebble.ErrNotFound) {
+			m := &meta{nextSeq: 1}
+			s.metas[cacheKey] = m
+			return m, nil
+		}
+		return nil, err
+	}
+	defer closer.Close()
+	m, err := decodeMeta(value)
+	if err != nil {
+		return nil, err
+	}
+	s.metas[cacheKey] = m
+	return m, nil
+}
+
+func (s *Store) writeMeta(batch *pebble.Batch, id [MailboxIDBytes]byte, m *meta) error {
+	return batch.Set(metaKey(id), encodeMeta(m), nil)
+}
+
+// Bound reports whether the mailbox holds a bound subject.
+func (s *Store) Bound(id [MailboxIDBytes]byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.loadMeta(id)
+	return err == nil && m.bound && !m.revoked
+}
+
+// Reserve binds the mailbox to one opaque subject. The first successful call
+// stores the identifier; a different identifier thereafter is refused.
+// notAfter bounds only the first binding; a bound mailbox ignores it.
+func (s *Store) Reserve(id [MailboxIDBytes]byte, subject [SubjectBytes]byte, notAfter int64) (ReserveResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.loadMeta(id)
+	if err != nil {
+		return ReserveBound, err
+	}
+	if m.revoked {
+		return ReserveRevoked, nil
+	}
+	if m.subject == nil {
+		if s.now() >= notAfter {
+			return ReserveBindWindowClosed, nil
+		}
+		batch := s.db.NewBatch()
+		m.subject = append([]byte(nil), subject[:]...)
+		m.bound = true
+		m.nextSeq = 1
+		if err := s.writeMeta(batch, id, m); err != nil {
+			batch.Close()
+			return ReserveBound, err
+		}
+		if err := batch.Commit(pebble.Sync); err != nil {
+			return ReserveBound, err
+		}
+		return ReserveBound, nil
+	}
+	if subtle.ConstantTimeCompare(m.subject, subject[:]) != 1 {
+		return ReserveSubjectMismatch, nil
+	}
+	return ReserveBound, nil
+}
+
+// Submit stores one packet in the target mailbox. The handle rides opaquely.
+// A projected capacity overflow refuses the insert transiently; already stored
+// packets are never touched. An unbound or revoked mailbox rejects the packet.
+func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.loadMeta(id)
+	if err != nil {
+		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
+	}
+	if !m.bound || m.revoked {
+		return SubmitResult{Outcome: SubmitRejected, Reason: SubmitReasonTargetUnavailable}, nil
+	}
+	rowBytes := uint64(8 + HandleBytes + len(packet))
+	if m.storedKB+rowBytes > s.capacityBytes {
+		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonMailboxFull}, nil
+	}
+	value := make([]byte, HandleBytes+len(packet))
+	copy(value, handle[:])
+	copy(value[HandleBytes:], packet)
+	batch := s.db.NewBatch()
+	if err := batch.Set(packetKey(id, m.nextSeq), value, nil); err != nil {
+		batch.Close()
+		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
+	}
+	m.nextSeq++
+	m.storedKB += rowBytes
+	if err := s.writeMeta(batch, id, m); err != nil {
+		batch.Close()
+		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
+	}
+	if err := batch.Commit(pebble.Sync); err != nil {
+		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
+	}
+	return SubmitResult{Outcome: SubmitAccepted}, nil
+}
+
+// Claim returns the oldest-first unsettled packets not in exclude, up to
+// limit. bound is false while the mailbox is unbound or revoked.
+func (s *Store) Claim(id [MailboxIDBytes]byte, exclude []uint64, limit int) (packets []Packet, bound bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.loadMeta(id)
+	if err != nil {
+		return nil, false, err
+	}
+	if !m.bound || m.revoked {
+		return nil, false, nil
+	}
+	if limit <= 0 {
+		return nil, true, nil
+	}
+	excluded := make(map[uint64]struct{}, len(exclude))
+	for _, seq := range exclude {
+		excluded[seq] = struct{}{}
+	}
+	prefix := packetPrefix(id)
+	iter, err := s.db.NewIter(&pebble.IterOptions{
+		LowerBound: prefix,
+		UpperBound: prefixUpperBound(prefix),
+	})
+	if err != nil {
+		return nil, true, err
+	}
+	defer iter.Close()
+	for ok := iter.First(); ok && len(packets) < limit; ok = iter.Next() {
+		key := iter.Key()
+		if len(key) != len(prefix)+8 {
+			continue
+		}
+		seq := binary.BigEndian.Uint64(key[len(prefix):])
+		if _, skip := excluded[seq]; skip {
+			continue
+		}
+		value := iter.Value()
+		if len(value) < HandleBytes {
+			continue
+		}
+		var handle [HandleBytes]byte
+		copy(handle[:], value[:HandleBytes])
+		packets = append(packets, Packet{
+			Sequence: seq,
+			Handle:   handle,
+			Body:     append([]byte(nil), value[HandleBytes:]...),
+		})
+	}
+	return packets, true, iter.Error()
+}
+
+// Settle deletes stored packets by sequence; unknown sequences settle
+// vacuously. It returns false while the mailbox is unbound or revoked.
+func (s *Store) Settle(id [MailboxIDBytes]byte, sequences []uint64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.loadMeta(id)
+	if err != nil {
+		return false, err
+	}
+	if !m.bound || m.revoked {
+		return false, nil
+	}
+	batch := s.db.NewBatch()
+	seen := make(map[uint64]struct{}, len(sequences))
+	storedKB := m.storedKB
+	for _, seq := range sequences {
+		if _, duplicate := seen[seq]; duplicate {
+			continue
+		}
+		seen[seq] = struct{}{}
+		key := packetKey(id, seq)
+		value, closer, err := s.db.Get(key)
+		if err != nil {
+			if errors.Is(err, pebble.ErrNotFound) {
+				continue
+			}
+			batch.Close()
+			return false, err
+		}
+		rowBytes := uint64(8 + len(value))
+		closer.Close()
+		if err := batch.Delete(key, nil); err != nil {
+			batch.Close()
+			return false, err
+		}
+		if storedKB >= rowBytes {
+			storedKB -= rowBytes
+		} else {
+			storedKB = 0
+		}
+	}
+	pending := *m
+	pending.storedKB = storedKB
+	if err := s.writeMeta(batch, id, &pending); err != nil {
+		batch.Close()
+		return false, err
+	}
+	if err := batch.Commit(pebble.Sync); err != nil {
+		batch.Close()
+		return false, err
+	}
+	m.storedKB = storedKB
+	return true, nil
+}
+
+// Revoke destroys the mailbox and refuses it forever. It is idempotent: a
+// never-bound mailbox gains the tombstone too.
+func (s *Store) Revoke(id [MailboxIDBytes]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefix := packetPrefix(id)
+	iter, err := s.db.NewIter(&pebble.IterOptions{
+		LowerBound: prefix,
+		UpperBound: prefixUpperBound(prefix),
+	})
+	if err != nil {
+		return err
+	}
+	batch := s.db.NewBatch()
+	for ok := iter.First(); ok; ok = iter.Next() {
+		if err := batch.Delete(iter.Key(), nil); err != nil {
+			iter.Close()
+			batch.Close()
+			return err
+		}
+	}
+	if err := iter.Close(); err != nil {
+		batch.Close()
+		return err
+	}
+	m, err := s.loadMeta(id)
+	if err != nil {
+		batch.Close()
+		return err
+	}
+	m.subject = nil
+	m.bound = false
+	m.revoked = true
+	m.nextSeq = 1
+	m.storedKB = 0
+	if err := s.writeMeta(batch, id, m); err != nil {
+		batch.Close()
+		return err
+	}
+	return batch.Commit(pebble.Sync)
+}
+
+// CapacityInfo reports the configured capacity and the measured stored bytes
+// of one mailbox. bound is false while the mailbox is unbound or revoked.
+func (s *Store) CapacityInfo(id [MailboxIDBytes]byte) (capacityBytes, databaseBytes uint64, bound bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.loadMeta(id)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !m.bound || m.revoked {
+		return s.capacityBytes, 0, false, nil
+	}
+	return s.capacityBytes, metaOverheadBytes + m.storedKB, true, nil
+}
+
+// prefixUpperBound returns the smallest key strictly above every key with the
+// given prefix.
+func prefixUpperBound(prefix []byte) []byte {
+	upper := append([]byte(nil), prefix...)
+	for i := len(upper) - 1; i >= 0; i-- {
+		if upper[i] != 0xff {
+			upper[i]++
+			return upper[:i+1]
+		}
+	}
+	return append(upper, 0x00)
+}

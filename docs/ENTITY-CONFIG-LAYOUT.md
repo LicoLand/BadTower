@@ -15,26 +15,17 @@ environment variables for individual fields.
 | Field | Required | Notes |
 | --- | --- | --- |
 | `schema` | yes | Exactly `badtower.station.config.v1`. |
-| `profile` | yes | Exactly `single-node-general-v1`. |
-| `dataRoot` | yes | Defaults in code to `data/station-core-v1`; retired paths such as `data/badtower.db` are rejected. |
-| `transport` | yes | `mode` is `tcp` or `unix`. TCP requires `listen`, `tlsCertificateFile`, and `tlsPrivateKeyFile`. Unix requires `socketPath` with mode `0600`. |
-| `health` | yes | `listen` and `allowNonLoopback`; standard gRPC health. |
-| `metrics` | yes | `listen` and `allowNonLoopback`; OpenMetrics-compatible scrape surface. |
-| `namespaces` | yes | One or more namespace records with `id`, `credentials`, and optional lower `limits`. |
+| `dataRoot` | no | Defaults in code to `data/mailbox-v1`; retired paths such as `data/badtower.db` are rejected. |
+| `stationKeyFile` | yes | Path of a mode-`0600` file holding the 32-byte station key as 64 lowercase hex. The key mints and verifies `btm1` credentials and `btr1` revocation bodies and never appears in the document itself. |
+| `mailboxCapacityBytes` | no | Per-mailbox storage ceiling; absent means 1 GiB. |
+| `transport` | yes | `mode` is `tcp` or `unix`. TCP takes `listen` plus `tlsCertificateFile`/`tlsPrivateKeyFile`, or explicit `allowPlaintext`. Unix requires `socketPath` and carries no listen, TLS, or plaintext fields. |
 
-## Namespace credentials
+## Station key and credentials
 
-Each namespace binds one or two bearer credentials:
-
-| Field | Notes |
-| --- | --- |
-| `id` | Native namespace ID matching `ns_` plus 22 base64url characters. |
-| `credentials[].sha256` | SHA-256 digest of the raw 32-byte bearer token; the token itself is never stored in configuration. |
-| `credentials[].notBefore` / `notAfter` | RFC 3339 validity window; maximum credential lifetime is 90 days. |
-| `limits` | Optional lower ceilings for addresses, units, retained bytes, active claims, connections, in-flight RPCs, and long polls. |
-
-Generate bearer tokens with `badtowerctl credential generate`. Map each token to
-its digest before adding it to the configuration file.
+Generate the station key with `badtowerctl station-key generate`. Mint caller
+credentials with `badtowerctl credential mint` and revocation bodies with
+`badtowerctl revocation mint`. Neither secret material nor minted tokens enter
+the configuration file; only the `stationKeyFile` path does.
 
 ## Rules
 
