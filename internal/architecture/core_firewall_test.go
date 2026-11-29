@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -71,14 +72,44 @@ func TestNativeExcellenceSourceBoundary(t *testing.T) {
 func TestRuntimeDependencyAbsence(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	command := exec.Command("rg", "-n", "LicoArc/|licoarc\\.bundle|conformance/v1/transport", "plugins/licoarc-mailbox", "--glob", "!**/*_test.go", "--glob", "!**/testdata/**")
-	command.Dir = root
-	output, err := command.CombinedOutput()
-	if err == nil {
-		t.Fatalf("production adapter contains runtime protocol source dependency: %s", strings.TrimSpace(string(output)))
-	}
-	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+	forbidden := []string{"LicoArc/", "licoarc.bundle", "conformance/v1/transport"}
+	adapterRoot := filepath.Join(root, "plugins", "licoarc-mailbox")
+	matches := []string{}
+	err := filepath.WalkDir(adapterRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if entry.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(entry.Name(), "_test.go") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		for lineNumber, line := range strings.Split(string(raw), "\n") {
+			for _, token := range forbidden {
+				if strings.Contains(line, token) {
+					matches = append(matches, filepath.ToSlash(relative)+":"+strconv.Itoa(lineNumber+1)+": "+token)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		t.Fatalf("runtime-dependency scan failed: %v", err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("production adapter contains runtime protocol source dependency:\n%s", strings.Join(matches, "\n"))
 	}
 }
 
