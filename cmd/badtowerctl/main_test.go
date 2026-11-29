@@ -141,3 +141,26 @@ func TestCheckConfigAcceptsMailboxFixture(t *testing.T) {
 		t.Fatalf("check-config: %v", err)
 	}
 }
+
+func TestStationKeyGenerateRejectsExistingPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "station.key")
+	if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"station-key", "generate", "--output", path}); err == nil {
+		t.Fatal("existing path accepted")
+	}
+}
+
+func TestTrustUnixSocketPathRejectsSharedTempDirectory(t *testing.T) {
+	if err := trustUnixSocketPath(filepath.Join(string(filepath.Separator)+"tmp", "badtower.sock")); err == nil {
+		t.Fatal("shared temp directory accepted")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := trustUnixSocketPath(filepath.Join(dir, "badtower.sock")); err != nil {
+		t.Fatal(err)
+	}
+}

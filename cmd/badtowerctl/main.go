@@ -16,8 +16,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/LicoLand/BadTower/internal/stationconfig"
@@ -85,7 +87,13 @@ func runStationKey(arguments []string) error {
 	if _, err := rand.Read(key); err != nil {
 		return err
 	}
-	return os.WriteFile(*outputPath, []byte(hex.EncodeToString(key)+"\n"), 0o600)
+	file, err := os.OpenFile(*outputPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.WriteString(hex.EncodeToString(key) + "\n")
+	return err
 }
 
 func signMaterial(key, mailboxID []byte, domain string, extra []byte) []byte {
@@ -186,9 +194,24 @@ func readCredential(path string) (string, error) {
 	return strings.TrimSpace(string(content)), nil
 }
 
+func trustUnixSocketPath(path string) error {
+	info, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(owner.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+		return errors.New("unix socket directory must be owner-exclusive mode 0700")
+	}
+	return nil
+}
+
 func nativeHTTPClient(socketPath, caFile string) (*http.Client, error) {
 	transport := &http.Transport{}
 	if socketPath != "" {
+		if err := trustUnixSocketPath(socketPath); err != nil {
+			return nil, err
+		}
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		}

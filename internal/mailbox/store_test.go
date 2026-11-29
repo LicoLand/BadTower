@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/cockroachdb/pebble/v2/vfs/errorfs"
@@ -435,5 +436,35 @@ func TestStoreSettleCountsEachRowOnce(t *testing.T) {
 	rowBytes := uint64(8 + HandleBytes + 2)
 	if err != nil || !bound || after != before-rowBytes {
 		t.Fatalf("capacity accounting: before=%d after=%d row=%d", before, after, rowBytes)
+	}
+}
+
+func TestSubmitFromRejectsRevokedSenderAndAllowsUnboundSender(t *testing.T) {
+	store, err := OpenStore(t.TempDir(), Options{CapacityBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var sender, target [MailboxIDBytes]byte
+	sender[0], target[0] = 1, 2
+	var subject [SubjectBytes]byte
+	if _, err := store.Reserve(sender, subject, time.Now().Unix()+100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Reserve(target, subject, time.Now().Unix()+100); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Revoke(sender); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.SubmitFrom(sender, target, testHandle(target, 1), []byte{1})
+	if err != nil || result.Outcome != SubmitRejected {
+		t.Fatalf("revoked sender result=%+v err=%v", result, err)
+	}
+	var unbound [MailboxIDBytes]byte
+	unbound[0] = 9
+	result, err = store.SubmitFrom(unbound, target, testHandle(target, 2), []byte{2})
+	if err != nil || result.Outcome != SubmitAccepted {
+		t.Fatalf("unbound sender result=%+v err=%v", result, err)
 	}
 }

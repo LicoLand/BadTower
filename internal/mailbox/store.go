@@ -838,6 +838,12 @@ func (s *Store) Reserve(id [MailboxIDBytes]byte, subject [SubjectBytes]byte, not
 // A projected capacity overflow refuses the insert transiently; already stored
 // packets are never touched. An unbound or revoked mailbox rejects the packet.
 func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
+	return s.SubmitFrom([MailboxIDBytes]byte{}, id, handle, packet)
+}
+
+// SubmitFrom additionally rejects a revoked authenticated sender mailbox. An absent
+// sender record remains the contract-allowed unbound sender case.
+func (s *Store) SubmitFrom(sender [MailboxIDBytes]byte, id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fatalErr(); err != nil {
@@ -849,6 +855,15 @@ func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet
 	}
 	if !m.bound || m.revoked {
 		return SubmitResult{Outcome: SubmitRejected, Reason: SubmitReasonTargetUnavailable}, nil
+	}
+	if sender != ([MailboxIDBytes]byte{}) {
+		senderMeta, senderErr := s.loadMeta(sender)
+		if senderErr != nil {
+			return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, senderErr
+		}
+		if senderMeta.revoked {
+			return SubmitResult{Outcome: SubmitRejected, Reason: SubmitReasonTargetUnavailable}, nil
+		}
 	}
 	rowBytes := uint64(8 + HandleBytes + len(packet))
 	if m.storedKB+rowBytes > s.capacityBytes {

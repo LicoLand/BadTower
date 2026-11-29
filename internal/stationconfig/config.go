@@ -7,11 +7,13 @@ package stationconfig
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/LicoLand/BadTower/internal/strictjson"
 )
@@ -143,7 +145,24 @@ func validateListen(listen string) error {
 // LoadStationKey reads the 32-byte station key stored as 64 lowercase hex
 // digits (one optional trailing newline).
 func LoadStationKey(path string) ([]byte, error) {
-	content, err := os.ReadFile(path)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read station key: %w", err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	if file == nil {
+		syscall.Close(fd)
+		return nil, errors.New("station key file could not be opened")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read station key: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("station key file must be a regular mode-0600 file")
+	}
+	content, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read station key: %w", err)
 	}

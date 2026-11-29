@@ -304,7 +304,7 @@ func (h *handler) serveNative(w http.ResponseWriter, r *http.Request) {
 		copy(handle[:], payload[:HandleBytes])
 		var target [MailboxIDBytes]byte
 		copy(target[:], handle[:MailboxIDBytes])
-		result, err := h.store.Submit(target, handle, payload[HandleBytes:])
+		result, err := h.store.SubmitFrom(own, target, handle, payload[HandleBytes:])
 		if err != nil {
 			result = SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}
 		}
