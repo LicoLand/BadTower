@@ -63,6 +63,13 @@ Credentials are never accepted from argv or environment variables.
 badtower --config /path/to/badtower.station.config.v1.json
 ```
 
+For Unix transport on Linux or macOS, run the Station and CLI as the same
+account. Create a private directory with `install -d -m 0700 "$HOME/.badtower/run"`.
+Set `transport.socketPath` to the absolute path of `badtower.sock` inside that
+directory (the JSON configuration does not expand shell variables). The CLI
+checks the connected peer's OS identity before sending credentials or revocation
+material. Use TLS transport when the Station runs under a different account.
+
 The default configuration uses loopback listeners and Unix socket transport to
 prevent accidental public exposure. Production operators must provide their
 own TLS certificates, access controls, process supervision, backups, and
@@ -76,32 +83,32 @@ mode-`0600` credential file:
 
 ```sh
 badtowerctl native reserve \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --credential-file /path/to/credential.txt \
   --subject <64 lowercase hex>
 
 badtowerctl native submit \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --credential-file /path/to/credential.txt \
   --handle <64 lowercase hex: mailbox id ‖ tag> \
   --packet-file /path/to/packet.bin
 
 badtowerctl native claim \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --credential-file /path/to/credential.txt \
   --limit 16 --sequences 1,2
 
 badtowerctl native settle \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --credential-file /path/to/credential.txt \
   --sequences 3,4
 
 badtowerctl native capacity \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --credential-file /path/to/credential.txt
 
 badtowerctl native version \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --credential-file /path/to/credential.txt
 ```
 
@@ -110,7 +117,7 @@ Revoke a mailbox through the operator surface:
 
 ```sh
 badtowerctl revoke \
-  --endpoint http://localhost --socket /tmp/badtower.sock \
+  --endpoint http://localhost --socket "$HOME/.badtower/run/badtower.sock" \
   --key-file /path/to/station-key.hex \
   --mailbox-id <32 lowercase hex>
 ```

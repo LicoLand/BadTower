@@ -758,6 +758,15 @@ func decodeMeta(value []byte) (*meta, error) {
 }
 
 func (s *Store) loadMeta(id [MailboxIDBytes]byte) (*meta, error) {
+	m, err := s.findMeta(id)
+	if m == nil && err == nil {
+		m = &meta{nextSeq: 1}
+		s.metas[string(id[:])] = m
+	}
+	return m, err
+}
+
+func (s *Store) findMeta(id [MailboxIDBytes]byte) (*meta, error) {
 	cacheKey := string(id[:])
 	if m, ok := s.metas[cacheKey]; ok {
 		return m, nil
@@ -765,9 +774,7 @@ func (s *Store) loadMeta(id [MailboxIDBytes]byte) (*meta, error) {
 	value, closer, err := s.db.Get(metaKey(id))
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
-			m := &meta{nextSeq: 1}
-			s.metas[cacheKey] = m
-			return m, nil
+			return nil, nil
 		}
 		return nil, err
 	}
@@ -838,30 +845,34 @@ func (s *Store) Reserve(id [MailboxIDBytes]byte, subject [SubjectBytes]byte, not
 // A projected capacity overflow refuses the insert transiently; already stored
 // packets are never touched. An unbound or revoked mailbox rejects the packet.
 func (s *Store) Submit(id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
-	return s.SubmitFrom([MailboxIDBytes]byte{}, id, handle, packet)
+	return s.submit(nil, id, handle, packet)
 }
 
 // SubmitFrom additionally rejects a revoked authenticated sender mailbox. An absent
 // sender record remains the contract-allowed unbound sender case.
 func (s *Store) SubmitFrom(sender [MailboxIDBytes]byte, id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
+	return s.submit(&sender, id, handle, packet)
+}
+
+func (s *Store) submit(sender *[MailboxIDBytes]byte, id [MailboxIDBytes]byte, handle [HandleBytes]byte, packet []byte) (SubmitResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fatalErr(); err != nil {
 		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
 	}
-	m, err := s.loadMeta(id)
+	m, err := s.findMeta(id)
 	if err != nil {
 		return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
 	}
-	if !m.bound || m.revoked {
+	if m == nil || !m.bound || m.revoked {
 		return SubmitResult{Outcome: SubmitRejected, Reason: SubmitReasonTargetUnavailable}, nil
 	}
-	if sender != ([MailboxIDBytes]byte{}) {
-		senderMeta, senderErr := s.loadMeta(sender)
-		if senderErr != nil {
-			return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, senderErr
+	if sender != nil {
+		senderMeta, err := s.findMeta(*sender)
+		if err != nil {
+			return SubmitResult{Outcome: SubmitTransient, Reason: SubmitReasonInternalUnavailable}, err
 		}
-		if senderMeta.revoked {
+		if senderMeta != nil && senderMeta.revoked {
 			return SubmitResult{Outcome: SubmitRejected, Reason: SubmitReasonTargetUnavailable}, nil
 		}
 	}

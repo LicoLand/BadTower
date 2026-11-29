@@ -200,10 +200,43 @@ func trustUnixSocketPath(path string) error {
 		return err
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(owner.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+	if !ok || int(owner.Uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return errors.New("unix socket directory must be owner-exclusive mode 0700")
 	}
 	return nil
+}
+
+func dialTrustedUnix(ctx context.Context, path string, trustedUID int) (net.Conn, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	peer, ok := conn.(*net.UnixConn)
+	if !ok {
+		conn.Close()
+		return nil, errors.New("station connection is not a Unix socket")
+	}
+	raw, err := peer.SyscallConn()
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	var uid int
+	var peerErr error
+	if err := raw.Control(func(fd uintptr) { uid, peerErr = stationPeerUID(int(fd)) }); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if peerErr != nil {
+		conn.Close()
+		return nil, fmt.Errorf("verify station socket peer: %w", peerErr)
+	}
+	if uid != trustedUID {
+		conn.Close()
+		return nil, errors.New("station socket peer is not owned by the client account")
+	}
+	return conn, nil
 }
 
 func nativeHTTPClient(socketPath, caFile string) (*http.Client, error) {
@@ -213,7 +246,7 @@ func nativeHTTPClient(socketPath, caFile string) (*http.Client, error) {
 			return nil, err
 		}
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+			return dialTrustedUnix(ctx, socketPath, os.Geteuid())
 		}
 		return &http.Client{Transport: transport}, nil
 	}

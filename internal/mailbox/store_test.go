@@ -446,7 +446,7 @@ func TestSubmitFromRejectsRevokedSenderAndAllowsUnboundSender(t *testing.T) {
 	}
 	defer store.Close()
 	var sender, target [MailboxIDBytes]byte
-	sender[0], target[0] = 1, 2
+	target[0] = 2
 	var subject [SubjectBytes]byte
 	if _, err := store.Reserve(sender, subject, time.Now().Unix()+100); err != nil {
 		t.Fatal(err)
@@ -466,5 +466,8 @@ func TestSubmitFromRejectsRevokedSenderAndAllowsUnboundSender(t *testing.T) {
 	result, err = store.SubmitFrom(unbound, target, testHandle(target, 2), []byte{2})
 	if err != nil || result.Outcome != SubmitAccepted {
 		t.Fatalf("unbound sender result=%+v err=%v", result, err)
+	}
+	if _, ok := store.metas[string(unbound[:])]; ok {
+		t.Fatal("unbound sender was retained in the metadata cache")
 	}
 }
