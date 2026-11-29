@@ -207,6 +207,33 @@ func TestMainServesMailboxContract(t *testing.T) {
 	}
 }
 
+// If the first WAL cannot be created, startup must fail before the listener
+// exists; otherwise health probes would answer on a station whose first
+// mutation cannot be durable.
+func TestMainInitialWALCreationFailureStopsBeforeListener(t *testing.T) {
+	configPath := fixture(t, nil)
+	fs := errorfs.Wrap(vfs.Default, errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if op.Kind == errorfs.OpCreate && strings.HasSuffix(op.Path, ".log") {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+	prev := openMailboxStore
+	openMailboxStore = func(path string, opts mailbox.Options) (*mailbox.Store, error) {
+		opts.FS = fs
+		return mailbox.OpenStore(path, opts)
+	}
+	defer func() { openMailboxStore = prev }()
+
+	if err := serve(configPath, context.Background()); err == nil {
+		t.Fatal("serve succeeded despite initial WAL creation failure")
+	}
+	socketPath := filepath.Join(filepath.Dir(configPath), "badtower.sock")
+	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+		t.Fatalf("listener socket exists after failed startup: %v", err)
+	}
+}
+
 // A latched fatal storage fault stops the station: the in-flight request
 // finishes with its retryable answer, the process exits non-zero, and an
 // exit-based supervisor restarts onto a reopened store — the documented

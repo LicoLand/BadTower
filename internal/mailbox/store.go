@@ -19,11 +19,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -263,11 +265,13 @@ func (l storeLogger) Fatalf(format string, args ...interface{}) {
 // sentinel already converts into the latch. A rotated-out WAL that fails
 // to close is latched and reported clean: every committed record on it
 // was already synced at commit time, so the close verdict is advisory.
-// Sync and write verdicts stay honest — anything that would fake a
-// durability acknowledgement is left to propagate.
+// Write and sync faults are latched before they can reach those rotation
+// panic paths. They are suppressed only inside the file pipeline; the owning
+// commit checks the latch before it can acknowledge durability.
 type storeFS struct {
 	vfs.FS
-	fatal *fatalState
+	fatal        *fatalState
+	openComplete atomic.Bool
 }
 
 // isStoreWAL reports whether name is a write-ahead log. WALs are the only
@@ -281,6 +285,9 @@ func (fs *storeFS) Create(name string, category vfs.DiskWriteCategory) (vfs.File
 	f, err := fs.FS.Create(name, category)
 	if err != nil {
 		if isStoreWAL(name) {
+			if !fs.openComplete.Load() {
+				return nil, err
+			}
 			return &walDeadFile{err: err}, nil
 		}
 		return nil, err
@@ -292,6 +299,9 @@ func (fs *storeFS) ReuseForWrite(oldname, newname string, category vfs.DiskWrite
 	f, err := fs.FS.ReuseForWrite(oldname, newname, category)
 	if err != nil {
 		if isStoreWAL(newname) {
+			if !fs.openComplete.Load() {
+				return nil, err
+			}
 			return &walDeadFile{err: err}, nil
 		}
 		return nil, err
@@ -306,12 +316,100 @@ func (fs *storeFS) wrap(name string, f vfs.File) vfs.File {
 	return f
 }
 
+// OpenDir wraps the WAL directory handle whose sync publishes a replacement
+// log. During open the error must reach pebble.Open so startup never listens
+// without its first WAL. Once the store is open, returning that error from
+// rotation panics inside Pebble with the database mutex dropped; latch it and
+// let the owning commit report the latched durability failure instead.
+func (fs *storeFS) OpenDir(name string) (vfs.File, error) {
+	f, err := fs.FS.OpenDir(name)
+	if err != nil {
+		return nil, err
+	}
+	return &walDirFile{File: f, fs: fs}, nil
+}
+
+type walDirFile struct {
+	vfs.File
+	fs *storeFS
+}
+
+func (f *walDirFile) Sync() error {
+	err := f.File.Sync()
+	if err != nil {
+		f.fs.fatal.set(fmt.Errorf("pebble wal dir sync: %w", err))
+		if f.fs.openComplete.Load() {
+			return nil
+		}
+	}
+	return err
+}
+
 // walFile latches a failed Close on a rotated-out WAL and reports it clean:
 // Pebble panics on that error inside rotateWAL where no recover can reach
 // it, and the file's committed records were already synced at commit time.
 type walFile struct {
 	vfs.File
 	fatal *fatalState
+}
+
+// faultNil latches a WAL durability or write fault and suppresses it inside
+// the file pipeline. Suppression is only safe because the latch turns the
+// owning commit and every later store operation into a transient failure: no
+// durability acknowledgement is ever delivered after one of these faults.
+// Returning the original error from the final trailer flush/sync would instead
+// reach Pebble's rotation panic while the database mutex is unlocked.
+func (f *walFile) faultNil(op string, err error) error {
+	if err != nil {
+		f.fatal.set(fmt.Errorf("pebble wal %s: %w", op, err))
+		return nil
+	}
+	return nil
+}
+
+func (f *walFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	if err == nil && n == len(p) {
+		return n, nil
+	}
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+	f.fatal.set(fmt.Errorf("pebble wal write: %w", err))
+	return len(p), nil
+}
+
+func (f *walFile) WriteAt(p []byte, off int64) (int, error) {
+	n, err := f.File.WriteAt(p, off)
+	if err == nil && n == len(p) {
+		return n, nil
+	}
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+	f.fatal.set(fmt.Errorf("pebble wal write: %w", err))
+	return len(p), nil
+}
+
+func (f *walFile) Preallocate(offset, length int64) error {
+	return f.faultNil("preallocate", f.File.Preallocate(offset, length))
+}
+
+func (f *walFile) Sync() error {
+	return f.faultNil("sync", f.File.Sync())
+}
+
+func (f *walFile) SyncData() error {
+	return f.faultNil("sync", f.File.SyncData())
+}
+
+func (f *walFile) SyncTo(offset int64) (bool, error) {
+	fullSync, err := f.File.SyncTo(offset)
+	if err != nil {
+		f.fatal.set(fmt.Errorf("pebble wal sync: %w", err))
+		return fullSync, nil
+	}
+	return fullSync, nil
 }
 
 func (f *walFile) Close() error {
@@ -372,10 +470,15 @@ func openPebble(path string, opts Options, fatal *fatalState) (db *pebble.DB, er
 	if fs == nil {
 		fs = vfs.Default
 	}
-	return pebble.Open(path, &pebble.Options{
-		FS:     &storeFS{FS: fs, fatal: fatal},
+	walFS := &storeFS{FS: fs, fatal: fatal}
+	db, err = pebble.Open(path, &pebble.Options{
+		FS:     walFS,
 		Logger: storeLogger{fatal: fatal},
 	})
+	if err == nil {
+		walFS.openComplete.Store(true)
+	}
+	return db, err
 }
 
 // fatalErr reports the latched fatal fault: once Pebble declares the
@@ -405,7 +508,17 @@ func (s *Store) commitSync(batch *pebble.Batch) (err error) {
 			err = s.fatalErr()
 		}
 	}()
-	return batch.Commit(pebble.Sync)
+	err = batch.Commit(pebble.Sync)
+	if err != nil {
+		return err
+	}
+	// A WAL write/sync fault suppressed to keep rotation recoverable still
+	// invalidates durability. The latch must own the response even when the
+	// pipeline itself completed without observing the original file error.
+	if fatalErr := s.fatalErr(); fatalErr != nil {
+		return fatalErr
+	}
+	return nil
 }
 
 // ensureStoreRoot enforces the store identity contract before pebble.Open:

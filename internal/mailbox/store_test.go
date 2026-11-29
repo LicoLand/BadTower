@@ -2,10 +2,16 @@ package mailbox
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/cockroachdb/pebble/v2/vfs/errorfs"
 )
 
 func testID(fill byte) [MailboxIDBytes]byte {
@@ -23,6 +29,106 @@ func testHandle(id [MailboxIDBytes]byte, tag byte) [HandleBytes]byte {
 		handle[i] = tag
 	}
 	return handle
+}
+
+// Initial WAL creation is a startup prerequisite, not a rotation fault: the
+// error must leave pebble.Open instead of being replaced by a dead stand-in,
+// so a composing station never opens its listener without the first WAL.
+func TestInitialWALCreationFailureRejectsOpen(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "mailboxes")
+	fs := errorfs.Wrap(vfs.NewMem(), errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if op.Kind == errorfs.OpCreate && strings.HasSuffix(op.Path, ".log") {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+	store, err := OpenStore(root, Options{FS: fs})
+	if err == nil {
+		if store != nil {
+			_ = store.Close()
+		}
+		t.Fatal("open succeeded despite initial WAL creation failure")
+	}
+	if !errors.Is(err, errorfs.ErrInjected) {
+		t.Fatalf("open error %v does not carry the injected WAL failure", err)
+	}
+}
+
+// A replacement WAL is not published until its directory sync lands. During
+// rotation that error must latch storage and make the owning mutation
+// transient rather than panic while Pebble has dropped its database mutex.
+func TestStoreWALRotationDirSyncFaultLatchesTransient(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "mailboxes")
+	var faults atomic.Bool
+	fs := errorfs.Wrap(vfs.NewMem(), errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if faults.Load() && (op.Kind == errorfs.OpFileSync || op.Kind == errorfs.OpFileSyncData) &&
+			!strings.HasSuffix(op.Path, ".log") {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+	store, err := OpenStore(root, Options{FS: fs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	id := testID(0x5b)
+	var subject [SubjectBytes]byte
+	if result, err := store.Reserve(id, subject, 1<<62); err != nil || result != ReserveBound {
+		t.Fatalf("reserve: %v %v", result, err)
+	}
+	payload := make([]byte, MaxPacketBytes)
+	faults.Store(true)
+	var result SubmitResult
+	for i := 0; i < 24 && result.Outcome != SubmitTransient; i++ {
+		result, err = store.Submit(id, testHandle(id, byte(i+1)), payload)
+		if err != nil && result.Outcome != SubmitTransient {
+			t.Fatalf("submit errored before transient outcome: %+v %v", result, err)
+		}
+	}
+	if result.Outcome != SubmitTransient {
+		t.Fatalf("rotation directory sync fault never surfaced: %+v", result)
+	}
+	select {
+	case <-store.Fault():
+	default:
+		t.Fatal("rotation directory sync fault was not latched")
+	}
+}
+
+// WAL write and sync failures are durability faults, but returning them from
+// the final rotation flush panics inside Pebble before a response can be
+// written. The file wrapper therefore suppresses the pipeline error only after
+// latching it; commitSync checks the latch before acknowledging the mutation.
+func TestWALFileWriteAndSyncFaultsLatchWithoutPipelineError(t *testing.T) {
+	fs := errorfs.Wrap(vfs.NewMem(), errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if strings.HasSuffix(op.Path, ".log") &&
+			(op.Kind == errorfs.OpFileWrite || op.Kind == errorfs.OpFileSyncData) {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+	fatal := &fatalState{done: make(chan struct{})}
+	storeFS := &storeFS{FS: fs, fatal: fatal}
+	storeFS.openComplete.Store(true)
+	file, err := storeFS.Create("000002.log", "pebble-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := file.Write([]byte{1, 2, 3}); err != nil || n != 3 {
+		t.Fatalf("write surfaced pipeline error: n=%d err=%v", n, err)
+	}
+	select {
+	case <-fatal.done:
+	default:
+		t.Fatal("write fault was not latched")
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatalf("sync surfaced pipeline error: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close surfaced pipeline error: %v", err)
+	}
 }
 
 // Received data is held until settlement: packets survive a store reopen,
