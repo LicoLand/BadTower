@@ -46,13 +46,13 @@ func TestDescriptorRejectsBudgetAndScopeWidening(t *testing.T) {
 
 func validDescriptor() Descriptor {
 	return Descriptor{
-		SchemaVersion: SchemaVersion, PluginID: "licoarc.candidate", ArtifactVersion: "0.1.0-candidate",
-		ConfigurationSchema: "badtower.licoarc-candidate.config.v1", LocalStateSchema: "badtower.licoarc-candidate.state.v1",
-		ExternalProtocol: ExternalProtocol{Identity: "licoarc", Line: "licoarc.protocol-line.v1", Lifecycle: "Candidate"},
-		Contract:         ContractRange{Minimum: ContractVersion, Maximum: ContractVersion},
-		Listener:         Listener{Owner: "external-plugin", Transport: "https-tls13-h2"},
-		NativeScope:      NativeScope{NamespaceMode: "one-opaque-namespace", CredentialMode: "scoped-native-caller"},
+		SchemaVersion: SchemaVersion, PluginID: "licoarc.mailbox", ArtifactVersion: "0.1.0-candidate",
+		ConfigurationSchema: "badtower.licoarc-mailbox.config.v1", LocalStateSchema: "badtower.licoarc-mailbox.state.v1",
+		ExternalProtocol: ExternalProtocol{Identity: "licoarc.mailbox.v1", Line: "licoarc.mailbox.v1", Lifecycle: "Candidate"},
+		Contract:         ContractRange{Minimum: DescriptorContractVersion, Maximum: DescriptorContractVersion},
+		Listener:         Listener{Owner: "external-plugin", Transport: "websocket"},
+		NativeScope:      NativeScope{NamespaceMode: NamespaceModeCallerMailbox, CredentialMode: CredentialModeCallerBTM1},
 		Budgets:          Budgets{MaxConcurrentCalls: 128, MaxQueuedCalls: 1024, MaxRequestBytes: 524288, MaxStateBytes: 1 << 30, MaxMetricSeries: 32},
-		Binary:           Binary{Path: "bin/badtower-licoarc-candidate", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		Binary:           Binary{Path: "bin/badtower-licoarc-mailbox", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 	}
 }

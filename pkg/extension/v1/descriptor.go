@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	SchemaVersion   = "badtower.extension-descriptor.v1"
-	ContractVersion = "1.0.0"
+	SchemaVersion              = "badtower.extension-descriptor.v1"
+	DescriptorContractVersion  = "1.0.0"
+	NamespaceModeCallerMailbox = "caller-mailbox"
+	CredentialModeCallerBTM1   = "caller-btm1"
 )
 
 var (
@@ -150,10 +152,10 @@ func (descriptor Descriptor) Validate() error {
 	default:
 		return ErrInvalidDescriptor
 	}
-	if descriptor.Contract.Minimum != ContractVersion || descriptor.Contract.Maximum != ContractVersion || descriptor.Listener.Owner != "external-plugin" || descriptor.Listener.Transport == "" || len(descriptor.Listener.Transport) > 64 {
+	if descriptor.Contract.Minimum != DescriptorContractVersion || descriptor.Contract.Maximum != DescriptorContractVersion || descriptor.Listener.Owner != "external-plugin" || descriptor.Listener.Transport == "" || len(descriptor.Listener.Transport) > 64 {
 		return ErrInvalidDescriptor
 	}
-	if descriptor.NativeScope.NamespaceMode != "one-opaque-namespace" || descriptor.NativeScope.CredentialMode != "scoped-native-caller" {
+	if descriptor.NativeScope.NamespaceMode != NamespaceModeCallerMailbox || descriptor.NativeScope.CredentialMode != CredentialModeCallerBTM1 {
 		return ErrInvalidDescriptor
 	}
 	if descriptor.Budgets.MaxConcurrentCalls == 0 || descriptor.Budgets.MaxConcurrentCalls > 4096 || descriptor.Budgets.MaxQueuedCalls == 0 || descriptor.Budgets.MaxQueuedCalls > 65536 || descriptor.Budgets.MaxRequestBytes == 0 || descriptor.Budgets.MaxRequestBytes > 64<<20 || descriptor.Budgets.MaxStateBytes == 0 || descriptor.Budgets.MaxStateBytes > 1<<40 || descriptor.Budgets.MaxMetricSeries == 0 || descriptor.Budgets.MaxMetricSeries > 64 {

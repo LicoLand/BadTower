@@ -9,7 +9,7 @@ const (
 	SignatureSchema    = "badtower.node-package.signature.v1"
 	ReceiptSchema      = "badtower.node-package.receipt.v1"
 	PackageMediaType   = "application/vnd.licoland.badtower.node-package.v1+tar+gzip"
-	StationStoreFormat = "badtower.station-core.store.v2"
+	StationStoreFormat = "badtower.station-mailbox.store.v1"
 	PackageName        = "badtower"
 	ArchiveFormat      = "tar+gzip"
 	SignatureAlgorithm = "Ed25519"

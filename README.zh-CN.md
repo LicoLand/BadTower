@@ -40,13 +40,13 @@ receipt、approval、task completion、tool effect 或业务确认。观测不�
 payload、协议内容、key、credential、endpoint identifier、machine identity
 或 raw runtime state。
 
-当前源码实现一个原生 Station Instance 候选与部分 Cluster 共识基础：统一确定性
-mutation machine、64 分区放置、ownership fencing、有界 in-flight etcd/raft、持久化重启
-重放、quorum failover 和认证 peer。Cluster 动态生命周期、完整容量/恢复证据与
+当前源码实现一个原生 Station Instance 候选：Pebble 支撑的 mailbox 存储，
+承载原生 HTTP 契约与 `btm1` 准入、`btr1` 撤销。队列租约时代的 Cluster 实现已
+随被取代契约一并移除；mailbox 语义的 Cluster 路线、完整容量/恢复证据与
 Native Excellence Gate 仍未关闭。
 
-仓库也包含隔离的 External Extension Contract 与一个独立构建的精确 LicoArc
-Candidate adapter。两者都是隔离候选源码：不进入 Core 依赖图；Native
+仓库也包含隔离的 External Extension Contract 与一个独立构建的
+`licoarc.mailbox.v1` 插件。两者都是隔离候选源码：不进入 Core 依赖图；Native
 Excellence 尚未通过时不作生产准入。验证、发布、支持与运营相互独立，不能互相
 推导。详见[当前状态](docs/STATUS.md)。
 
@@ -56,13 +56,13 @@ Excellence 尚未通过时不作生产准入。验证、发布、支持与运营
 启动服务：
 
 ```sh
-badtower --config /path/to/badtower.station.v1.json
+badtower --config /path/to/badtower.station.config.v1.json
 ```
 
 校验配置：
 
 ```sh
-badtowerctl check-config --config /path/to/badtower.station.v1.json
+badtowerctl check-config --config /path/to/badtower.station.config.v1.json
 ```
 
 执行仓库验证：
@@ -83,11 +83,8 @@ go build ./...
 - [运维手册](docs/RUNBOOK.md)
 - [兼容性](docs/COMPATIBILITY.md)
 - [标准节点包](docs/functionality/NODE-PACKAGE.md)
-- [Station Instance 验收](docs/functionality/STATION-INSTANCE-ACCEPTANCE.md)
-- [Station Cluster 基础](docs/functionality/STATION-CLUSTER.md)
-- [Native Excellence Gate](docs/functionality/NATIVE-EXCELLENCE.md)
 - [External Extension Contract](docs/functionality/EXTERNAL-EXTENSION-CONTRACT.md)
-- [精确 LicoArc Candidate adapter](docs/protocols/LICOARC-CANDIDATE-ADAPTER.md)
+- [External plugin package](docs/functionality/EXTERNAL-PLUGIN-PACKAGE.md)
 - [安全策略](SECURITY.md)
 - [贡献指南](CONTRIBUTING.md)
 - [变更日志](CHANGELOG.md)

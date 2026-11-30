@@ -7,7 +7,7 @@ authority.
 ## Ground rules
 
 - Stay inside the repository boundary: native Reserve, Submit, Claim, Settle,
-  namespace authorization, capacity, health, metrics, packaging, and
+  mailbox credential admission, capacity, health, packaging, and
   service-local verification.
 - Keep BadTower a general, independently operated protocol-neutral Station.
   Endpoints pass traffic through it; they do not integrate with it as a
@@ -17,7 +17,7 @@ authority.
   behavior, federation policy, or client coordination behavior.
 - Never add endpoint-product-specific APIs, accounts, identities, encryption
   workflows, delivery proofs, SDK contracts, or security authority.
-- Treat gRPC results, persistence, ordering, clocks, queues, claims,
+- Treat service responses, persistence, ordering, clocks, queues, claims,
   settlements, and retry state as service-local, untrusted transport hints.
 - Keep the Native Station Contract protocol-neutral. Never import, vendor,
   discover, fetch, or load external protocol repository content into Core.
@@ -29,9 +29,10 @@ authority.
 ## Development
 
 The sole service implementation language is Go. Keep the executable service
-under `cmd/badtower/`, the native API under `internal/nativeapi/`, the Station
-Core under `internal/stationcore/`, and strict JSON configuration under
-`badtower.station.config.v1`. Credentials are never accepted from argv or
+under `cmd/badtower/`, the mailbox store and native HTTP contract under
+`internal/mailbox/`, and strict JSON configuration under
+`badtower.station.config.v1`. External protocol adapters live only under
+`plugins/` as separate processes. Credentials are never accepted from argv or
 environment variables.
 
 - `go test ./...` — run the targeted package suites.
