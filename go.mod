@@ -1,15 +1,10 @@
 module github.com/LicoLand/BadTower
 
-go 1.26.11
+go 1.26.0
 
 require (
 	github.com/cockroachdb/pebble/v2 v2.1.5
-	github.com/fxamacker/cbor/v2 v2.9.2
-	go.etcd.io/raft/v3 v3.7.0
-	golang.org/x/net v0.63.0
-	golang.org/x/sys v0.50.0
-	google.golang.org/grpc v1.85.0
-	google.golang.org/protobuf v1.36.12
+	golang.org/x/sys v0.45.0
 )
 
 require (
@@ -39,8 +34,8 @@ require (
 	github.com/prometheus/common v0.42.0 // indirect
 	github.com/prometheus/procfs v0.10.1 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
-	github.com/x448/float16 v0.8.4 // indirect
+	github.com/stretchr/testify v1.11.1 // indirect
 	golang.org/x/exp v0.0.0-20230626212559-97b1e661b5df // indirect
-	golang.org/x/text v0.44.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1 // indirect
+	golang.org/x/text v0.37.0 // indirect
+	google.golang.org/protobuf v1.36.11 // indirect
 )

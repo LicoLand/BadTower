@@ -2,39 +2,23 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
+	"crypto/rand"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
-	stationv1 "github.com/LicoLand/BadTower/gen/go/badtower/station/v1"
-	"google.golang.org/grpc"
+	"github.com/LicoLand/BadTower/internal/mailbox"
 )
 
-type station struct {
-	stationv1.UnimplementedStationServer
-}
-
-func (station) Reserve(_ context.Context, request *stationv1.ReserveRequest) (*stationv1.ReserveResponse, error) {
-	return &stationv1.ReserveResponse{AddressId: syntheticID("sa_", request.GetRequestId()), Created: true}, nil
-}
-func (station) Submit(_ context.Context, request *stationv1.SubmitRequest) (*stationv1.SubmitResponse, error) {
-	return &stationv1.SubmitResponse{UnitId: syntheticID("tu_", request.GetRequestId())}, nil
-}
-func (station) Claim(context.Context, *stationv1.ClaimRequest) (*stationv1.ClaimResponse, error) {
-	return &stationv1.ClaimResponse{}, nil
-}
-func (station) Settle(context.Context, *stationv1.SettleRequest) (*stationv1.SettleResponse, error) {
-	return &stationv1.SettleResponse{}, nil
-}
-func (station) GetCapacity(context.Context, *stationv1.GetCapacityRequest) (*stationv1.GetCapacityResponse, error) {
-	return &stationv1.GetCapacityResponse{ProfileId: "synthetic-extension-harness-v1", Pressure: stationv1.Pressure_PRESSURE_NORMAL}, nil
-}
-
+// synthetic-station is an in-process mailbox-contract harness: it opens a
+// temporary store under a random station key and serves the native surface
+// in cleartext on an explicit loopback listener. The key and address print
+// to stdout so a harness driver can mint credentials and connect.
 func main() {
 	listen := flag.String("listen", "127.0.0.1:0", "loopback test listener")
 	flag.Parse()
@@ -43,23 +27,40 @@ func main() {
 		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_CONFIG_INVALID")
 		os.Exit(1)
 	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_KEY_FAILED")
+		os.Exit(1)
+	}
+	dataRoot, err := os.MkdirTemp("", "badtower-synthetic-*")
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_STORE_FAILED")
+		os.Exit(1)
+	}
+	defer os.RemoveAll(dataRoot)
+	store, err := mailbox.OpenStore(dataRoot, mailbox.Options{})
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_STORE_FAILED")
+		os.Exit(1)
+	}
+	handler, err := mailbox.NewHandler(store, mailbox.HandlerOptions{StationKey: key, AllowPlaintext: true})
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_STORE_FAILED")
+		os.Exit(1)
+	}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_LISTEN_FAILED")
 		os.Exit(1)
 	}
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(1<<20), grpc.MaxSendMsgSize(4<<20))
-	stationv1.RegisterStationServer(server, station{})
+	server := &http.Server{Handler: handler}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	go func() { <-ctx.Done(); server.GracefulStop() }()
-	if err := server.Serve(listener); err != nil {
+	go func() { <-ctx.Done(); _ = server.Close() }()
+	_, _ = fmt.Fprintf(os.Stdout, "SYNTHETIC_STATION_KEY=%s\n", hex.EncodeToString(key))
+	_, _ = fmt.Fprintf(os.Stdout, "SYNTHETIC_STATION_LISTEN=%s\n", listener.Addr().String())
+	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 		_, _ = fmt.Fprintln(os.Stderr, "SYNTHETIC_STATION_SERVE_FAILED")
 		os.Exit(1)
 	}
-}
-
-func syntheticID(prefix, seed string) string {
-	digest := sha256.Sum256([]byte(seed))
-	return prefix + base64.RawURLEncoding.EncodeToString(digest[:16])
 }

@@ -25,11 +25,13 @@ BadTower is an intentionally untrusted communication station:
 - A compatible endpoint may pass traffic through the station, but never trusts
   it or delegates identity, encryption, integrity, delivery, or other security
   authority to it.
-- gRPC responses, persistence, ordering, clocks, queues, claims, settlements,
-  and capacity signals are untrusted station-local transport hints.
+- Service responses, persistence, ordering, clocks, queues, claims,
+  settlements, and capacity signals are untrusted station-local transport
+  hints.
 - No endpoint-product-specific API, identity, encryption workflow, or security
   contract belongs in BadTower.
-- Process configuration is strict JSON with bearer-token namespace credentials.
+- Process configuration is strict JSON with `btm1` bearer credentials minted
+  by the station key.
   Credentials are never accepted from argv or environment variables. Retired
   store paths and unknown store identities fail closed.
 - No protocol repository, external protocol artifact, remote artifact, or

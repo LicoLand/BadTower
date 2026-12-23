@@ -11,8 +11,5 @@ data/
 /docs/reports/
 /cache/
 
-# Frontend dependencies (dist/ stays tracked for Go embed)
-/web/station-overview/node_modules/
-
 # Private local audit evidence
 /.general-auditor/local/

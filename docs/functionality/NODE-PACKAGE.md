@@ -31,7 +31,7 @@ The manifest fields, in canonical order, are:
 | `name` | Exactly `badtower`. |
 | `version` | A SemVer 2.0.0 version without a `v` prefix. Numeric core and numeric prerelease identifiers reject leading zeroes. |
 | `platform` | One lowercase `GOOS-GOARCH` syntax pair, such as `linux-amd64`. Syntax acceptance does not claim that BadTower was built, verified, released, or supported for that target. |
-| `stationStoreFormat` | Exactly `badtower.station-core.store.v2`. |
+| `stationStoreFormat` | Exactly `badtower.station-mailbox.store.v1`. |
 | `archive` | `format`, `bytes`, and lowercase `sha256`; `format` is exactly `tar+gzip`. |
 | `entries` | Exactly two ordered `path`, `mode`, `bytes`, and lowercase `sha256` records. |
 

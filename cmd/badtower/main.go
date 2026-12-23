@@ -8,23 +8,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/LicoLand/BadTower/internal/clusterapi"
-	"github.com/LicoLand/BadTower/internal/nativeapi"
-	"github.com/LicoLand/BadTower/internal/stationcluster"
-	"github.com/LicoLand/BadTower/internal/stationcore"
-	"google.golang.org/grpc"
+	"github.com/LicoLand/BadTower/internal/filelock"
+	"github.com/LicoLand/BadTower/internal/mailbox"
+	"github.com/LicoLand/BadTower/internal/stationconfig"
 )
 
-const (
-	settleDrainTimeout = 10 * time.Second
-	hardStopTimeout    = 30 * time.Second
-)
+const shutdownGrace = 10 * time.Second
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -33,311 +28,171 @@ func main() {
 	}
 }
 
+// openMailboxStore is the store opener serve() uses; tests substitute it
+// to inject storage faults below the real HTTP surface.
+var openMailboxStore = mailbox.OpenStore
+
 func run(arguments []string) error {
 	flagSet := flag.NewFlagSet("badtower", flag.ContinueOnError)
 	configPath := flagSet.String("config", "", "strict badtower.station.config.v1 path")
-	clusterConfigPath := flagSet.String("cluster-config", "", "strict badtower.station-cluster.node.v1 path")
 	if err := flagSet.Parse(arguments); err != nil {
 		return err
 	}
 	if *configPath == "" {
 		return errors.New("--config is required")
 	}
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(*configPath, signalCtx)
+}
 
-	config, err := nativeapi.LoadConfig(*configPath)
+func serve(configPath string, signalCtx context.Context) error {
+	config, err := stationconfig.LoadConfig(configPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-
-	var station nativeapi.Station
-	var closer stationCloser
-	var peerListener net.Listener
-	var clusterNode *stationcluster.Node
-	var clusterConfig stationcluster.NodeConfig
-	var clusterOperatorListener net.Listener
-	var clusterOperatorServer *grpc.Server
-	if *clusterConfigPath == "" {
-		core, err := stationcore.Open(stationcore.Config{DataRoot: config.DataRoot, ProfileID: config.Profile}, systemClock{})
-		if err != nil {
-			return fmt.Errorf("open station core: %w", err)
-		}
-		station, closer = core, core
-	} else {
-		clusterConfig, err = stationcluster.LoadNodeConfig(*clusterConfigPath)
-		if err != nil {
-			return fmt.Errorf("load cluster config: %w", err)
-		}
-		clusterNode, err = stationcluster.OpenNodeFromConfig(clusterConfig)
-		if err != nil {
-			return fmt.Errorf("open cluster node: %w", err)
-		}
-		peerListener, err = net.Listen("tcp", clusterConfig.PeerListen)
-		if err != nil {
-			_ = clusterNode.Close()
-			return fmt.Errorf("open peer listener: %w", err)
-		}
-		station, closer = clusterNode.Router(), clusterNode
-		if clusterConfig.Operator != nil && clusterConfig.Operator.Enabled {
-			clusterOperator, openErr := stationcluster.NewOperator(clusterNode, clusterNode.PartitionMembership(), 1, 1)
-			if openErr != nil {
-				_ = peerListener.Close()
-				_ = clusterNode.Close()
-				return openErr
-			}
-			apiServer, openErr := clusterapi.NewServer(clusterOperator, clusterConfig.Operator.CredentialSHA256)
-			if openErr != nil {
-				_ = peerListener.Close()
-				_ = clusterNode.Close()
-				return openErr
-			}
-			clusterOperatorListener, openErr = nativeapi.OpenListener(nativeapi.TransportConfig{Mode: "unix", SocketPath: clusterConfig.Operator.SocketPath})
-			if openErr != nil {
-				_ = peerListener.Close()
-				_ = clusterNode.Close()
-				return openErr
-			}
-			clusterOperatorServer = apiServer.GRPCServer()
-		}
-	}
-
-	auth := nativeapi.NewAuthenticator(config)
-	server := nativeapi.NewServer(station, config, auth)
-
-	dataListener, healthListener, metricsListener, operatorListener, err := openStationListeners(config)
+	stationKey, err := stationconfig.LoadStationKey(config.StationKeyFile)
 	if err != nil {
-		if clusterOperatorListener != nil {
-			_ = clusterOperatorListener.Close()
-		}
-		if peerListener != nil {
-			_ = peerListener.Close()
-		}
-		_ = closer.Close()
+		return err
+	}
+	store, err := openMailboxStore(config.DataRoot, mailbox.Options{CapacityBytes: config.MailboxCapacityBytes})
+	if err != nil {
+		return fmt.Errorf("open mailbox store: %w", err)
+	}
+	handler, err := mailbox.NewHandler(store, mailbox.HandlerOptions{
+		StationKey:     stationKey,
+		AllowPlaintext: config.Transport.Mode == "unix" || config.Transport.AllowPlaintext,
+	})
+	if err != nil {
+		_ = store.Close()
 		return err
 	}
 
-	var tlsConfig *tls.Config
-	if config.Transport.Mode == "tcp" {
-		tlsConfig, err = nativeapi.LoadTLSConfig(config.Transport.TLSCertificateFile, config.Transport.TLSPrivateKeyFile)
+	listener, err := openListener(config.Transport)
+	if err != nil {
+		_ = store.Close()
+		return err
+	}
+	if config.Transport.Mode == "tcp" && !config.Transport.AllowPlaintext {
+		tlsConfig, err := loadTLSConfig(config.Transport.TLSCertificateFile, config.Transport.TLSPrivateKeyFile)
 		if err != nil {
-			closeListeners(dataListener, healthListener, metricsListener, operatorListener)
-			if clusterOperatorListener != nil {
-				_ = clusterOperatorListener.Close()
-			}
-			if peerListener != nil {
-				_ = peerListener.Close()
-			}
-			_ = closer.Close()
-			return fmt.Errorf("load tls config: %w", err)
-		}
-	}
-
-	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	// Listener cancellation is intentionally separate from the signal context:
-	// a signal first enters DRAINING and leaves bounded Settle available before
-	// auxiliary listeners are shut down.
-	serveCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	errCh := make(chan error, 6)
-	var serveGroup sync.WaitGroup
-	serve := func(fn func() error) {
-		serveGroup.Add(1)
-		go func() {
-			defer serveGroup.Done()
-			errCh <- fn()
-		}()
-	}
-	serve(func() error { return server.ServeData(serveCtx, dataListener, tlsConfig) })
-	serve(func() error { return server.ServeHealth(serveCtx, healthListener) })
-	serve(func() error { return server.ServeMetrics(serveCtx, metricsListener) })
-	if operatorListener != nil {
-		serve(func() error { return server.ServeOperator(serveCtx, operatorListener) })
-	}
-	if clusterNode != nil {
-		serve(func() error { return clusterNode.ServePeerContext(serveCtx, peerListener) })
-	}
-	if clusterOperatorServer != nil {
-		serve(func() error {
-			done := make(chan struct{})
-			go func() {
-				select {
-				case <-serveCtx.Done():
-					clusterOperatorServer.GracefulStop()
-				case <-done:
-				}
-			}()
-			err := clusterOperatorServer.Serve(clusterOperatorListener)
-			close(done)
+			_ = listener.Close()
+			_ = store.Close()
 			return err
-		})
+		}
+		listener = tls.NewListener(listener, tlsConfig)
 	}
-	serveDone := make(chan struct{})
-	go func() {
-		serveGroup.Wait()
-		close(serveDone)
-	}()
-	server.SetLifecycleRunning()
 
-	slog.Info("BadTower native station started", "profile", config.Profile, "operator", operatorListener != nil)
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- server.Serve(listener)
+	}()
+	slog.Info("BadTower mailbox station started", "listen", listener.Addr().String())
 
 	select {
 	case <-signalCtx.Done():
-		return drainStation(server, closer, cancel, serveDone)
 	case err := <-errCh:
-		cleanupErr := drainStation(server, closer, cancel, serveDone)
-		if err != nil {
-			return fmt.Errorf("serve: %w", err)
+		_ = store.Close()
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
 		}
-		return cleanupErr
+		return fmt.Errorf("serve: %w", err)
+	case <-store.Fault():
+		// A latched fatal storage fault runs the same bounded graceful
+		// shutdown: the in-flight request finishes, then the process
+		// exits non-zero so an exit-based supervisor restarts it onto a
+		// reopened store instead of serving forever on a dead engine.
 	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	shutdownErr := server.Shutdown(shutdownCtx)
+	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) && shutdownErr == nil {
+		shutdownErr = fmt.Errorf("serve: %w", err)
+	}
+	if err := store.Close(); err != nil && shutdownErr == nil {
+		shutdownErr = fmt.Errorf("close mailbox store: %w", err)
+	}
+	return shutdownErr
 }
 
-type stationCloser interface{ Close() error }
-
-func drainStation(server *nativeapi.Server, closer stationCloser, cancel context.CancelFunc, serveDone <-chan struct{}) error {
-	return drainStationWithTimeouts(server, closer, cancel, serveDone, settleDrainTimeout, hardStopTimeout)
+func openListener(transport stationconfig.TransportConfig) (net.Listener, error) {
+	if transport.Mode == "unix" {
+		return openUnixListener(transport.SocketPath)
+	}
+	listener, err := net.Listen("tcp", transport.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("open tcp listener: %w", err)
+	}
+	return listener, nil
 }
 
-func drain(server *nativeapi.Server, core *stationcore.Core, cancel context.CancelFunc, serveDone <-chan struct{}) error {
-	return drainStation(server, core, cancel, serveDone)
+// openUnixListener serializes stale-socket cleanup and bind on a sibling
+// lock file: the probe, unlink and bind run under one lock per socket path
+// so a racing startup can never unlink a listener another process just
+// bound. The loser then observes a live socket and refuses instead.
+func openUnixListener(path string) (net.Listener, error) {
+	release, err := filelock.Lock(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("open unix listener: %w", err)
+	}
+	defer release()
+	if err := removeStaleSocket(path); err != nil {
+		return nil, err
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("open unix listener: %w", err)
+	}
+	return listener, nil
 }
 
-// drainWithTimeouts keeps the native settlement window and the total process
-// deadline independent. The hard deadline starts with BeginDrain, bounds both
-// gRPC graceful stop and auxiliary HTTP shutdown, and force-closes listeners
-// before the Station Core store is closed.
-func drainWithTimeouts(server *nativeapi.Server, core *stationcore.Core, cancel context.CancelFunc, serveDone <-chan struct{}, settleBudget, hardBudget time.Duration) error {
-	return drainStationWithTimeouts(server, core, cancel, serveDone, settleBudget, hardBudget)
-}
-
-func drainStationWithTimeouts(server *nativeapi.Server, closer stationCloser, cancel context.CancelFunc, serveDone <-chan struct{}, settleBudget, hardBudget time.Duration) error {
-	if settleBudget < 0 {
-		settleBudget = 0
+// removeStaleSocket clears the path for a unix bind without destroying
+// unrelated state: a non-socket path and a socket that still accepts
+// connections are refused, and only a socket verified stale — refusing
+// connections — is removed.
+func removeStaleSocket(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	if hardBudget < 0 {
-		hardBudget = 0
+	if err != nil {
+		return fmt.Errorf("open unix listener: %w", err)
 	}
-	server.BeginDrain()
-	hardTimer := time.NewTimer(hardBudget)
-	defer hardTimer.Stop()
-
-	if settleBudget > 0 {
-		settleTimer := time.NewTimer(settleBudget)
-		select {
-		case <-settleTimer.C:
-		case <-serveDone:
-			settleTimer.Stop()
-		case <-hardTimer.C:
-			settleTimer.Stop()
-			cancel()
-			server.HardStop()
-			server.MarkStopped()
-			return closeStation(closer)
-		}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("open unix listener: %q is not a socket", path)
 	}
-
-	gracefulDone := make(chan struct{})
-	go func() {
-		server.GracefulStop()
-		close(gracefulDone)
-	}()
-	select {
-	case <-gracefulDone:
-		cancel()
-	case <-hardTimer.C:
-		cancel()
-		server.HardStop()
-		server.MarkStopped()
-		return closeStation(closer)
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		conn.Close()
+		return fmt.Errorf("open unix listener: %q is a live socket", path)
 	}
-
-	select {
-	case <-serveDone:
-	case <-hardTimer.C:
-		server.HardStop()
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("open unix listener: cannot verify %q is stale: %w", path, err)
 	}
-	server.MarkStopped()
-	return closeStation(closer)
-}
-
-func closeStation(closer stationCloser) error {
-	if err := closer.Close(); err != nil {
-		return fmt.Errorf("close station: %w", err)
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("open unix listener: %w", err)
 	}
 	return nil
 }
 
-func closeStationCore(core *stationcore.Core) error {
-	return closeStation(core)
-}
-
-// beginDrain stops admission in the native API and the Station Core without
-// waiting: the server lifecycle turns DRAINING so Reserve/Submit/Claim reject,
-// and the core data plane rejects admissions with the same reason. The drain
-// budget is unaffected: the operator listener keeps serving the DRAINING
-// overview until serveCtx closes.
-func beginDrain(server *nativeapi.Server, _ *stationcore.Core) {
-	server.BeginDrain()
-}
-
-// openStationListeners opens the process listeners in fixed order: data,
-// health, metrics, and the optional loopback operator listener. On any failure
-// every already-opened listener is closed before returning, so a partial
-// startup never leaks a socket. When the operator block is absent or disabled
-// no operator listener is opened at all.
-func openStationListeners(config nativeapi.Config) (data, health, metrics, operator net.Listener, err error) {
-	data, err = nativeapi.OpenListener(config.Transport)
+func loadTLSConfig(certificateFile, privateKeyFile string) (*tls.Config, error) {
+	certificate, err := tls.LoadX509KeyPair(certificateFile, privateKeyFile)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("open data listener: %w", err)
+		return nil, fmt.Errorf("load tls config: %w", err)
 	}
-	health, err = nativeapi.OpenTCPListener(config.Health.Listen)
-	if err != nil {
-		closeListeners(data)
-		return nil, nil, nil, nil, fmt.Errorf("open health listener: %w", err)
-	}
-	metrics, err = nativeapi.OpenTCPListener(config.Metrics.Listen)
-	if err != nil {
-		closeListeners(data, health)
-		return nil, nil, nil, nil, fmt.Errorf("open metrics listener: %w", err)
-	}
-	if config.Operator != nil && config.Operator.Enabled {
-		operator, err = nativeapi.OpenTCPListener(config.Operator.Listen)
-		if err != nil {
-			closeListeners(data, health, metrics)
-			return nil, nil, nil, nil, fmt.Errorf("open operator listener: %w", err)
-		}
-	}
-	return data, health, metrics, operator, nil
+	return &tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS12,
+	}, nil
 }
-
-// closeListeners closes every opened listener, tolerating nil entries, and
-// ignores close errors: cleanup must never mask the startup failure that
-// triggered it.
-func closeListeners(listeners ...net.Listener) {
-	for _, listener := range listeners {
-		if listener != nil {
-			_ = listener.Close()
-		}
-	}
-}
-
-type systemClock struct{}
-
-func (systemClock) NowUnixMs() int64 { return time.Now().UTC().UnixMilli() }
-
-func (systemClock) MonotonicNow() time.Duration { return time.Since(processStart) }
-
-var processStart = time.Now()
 
 // CheckConfig validates configuration without opening the data root.
 func CheckConfig(path string) error {
-	_, err := nativeapi.LoadConfig(path)
-	return err
-}
-
-func CheckClusterConfig(path string) error {
-	_, err := stationcluster.LoadNodeConfig(path)
+	_, err := stationconfig.LoadConfig(path)
 	return err
 }

@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 
-	stationv1 "github.com/LicoLand/BadTower/gen/go/badtower/station/v1"
 	extension "github.com/LicoLand/BadTower/pkg/extension/v1"
-	"google.golang.org/grpc"
-	"google.golang.org/protobuf/proto"
 )
 
 var ErrBudgetExceeded = errors.New("external plugin budget exceeded")
@@ -28,14 +25,15 @@ func NewBoundedClient(client extension.StationClient, descriptor extension.Descr
 		return nil, extension.ErrInvalidDescriptor
 	}
 	return &BoundedClient{
-		client: client, active: make(chan struct{}, descriptor.Budgets.MaxConcurrentCalls),
+		client:   client,
+		active:   make(chan struct{}, descriptor.Budgets.MaxConcurrentCalls),
 		admitted: make(chan struct{}, descriptor.Budgets.MaxConcurrentCalls+descriptor.Budgets.MaxQueuedCalls),
 		maxBytes: descriptor.Budgets.MaxRequestBytes,
 	}, nil
 }
 
-func (client *BoundedClient) call(ctx context.Context, request proto.Message, invoke func() error) error {
-	if request == nil || uint64(proto.Size(request)) > client.maxBytes {
+func (client *BoundedClient) call(ctx context.Context, requestBytes uint64, invoke func() error) error {
+	if requestBytes > client.maxBytes {
 		return ErrBudgetExceeded
 	}
 	select {
@@ -53,27 +51,39 @@ func (client *BoundedClient) call(ctx context.Context, request proto.Message, in
 	}
 }
 
-func (client *BoundedClient) Reserve(ctx context.Context, request *stationv1.ReserveRequest, options ...grpc.CallOption) (response *stationv1.ReserveResponse, err error) {
-	err = client.call(ctx, request, func() error { response, err = client.client.Reserve(ctx, request, options...); return err })
-	return response, err
+func (client *BoundedClient) Version(ctx context.Context) (version extension.ContractVersion, err error) {
+	err = client.call(ctx, 0, func() error { version, err = client.client.Version(ctx); return err })
+	return version, err
 }
 
-func (client *BoundedClient) Submit(ctx context.Context, request *stationv1.SubmitRequest, options ...grpc.CallOption) (response *stationv1.SubmitResponse, err error) {
-	err = client.call(ctx, request, func() error { response, err = client.client.Submit(ctx, request, options...); return err })
-	return response, err
+func (client *BoundedClient) Reserve(ctx context.Context, subject [extension.SubjectBytes]byte) (err error) {
+	return client.call(ctx, extension.SubjectBytes, func() error { return client.client.Reserve(ctx, subject) })
 }
 
-func (client *BoundedClient) Claim(ctx context.Context, request *stationv1.ClaimRequest, options ...grpc.CallOption) (response *stationv1.ClaimResponse, err error) {
-	err = client.call(ctx, request, func() error { response, err = client.client.Claim(ctx, request, options...); return err })
-	return response, err
+func (client *BoundedClient) Submit(ctx context.Context, handle [extension.HandleBytes]byte, packet []byte) (result extension.SubmitResult, err error) {
+	err = client.call(ctx, uint64(extension.HandleBytes+len(packet)), func() error {
+		result, err = client.client.Submit(ctx, handle, packet)
+		return err
+	})
+	return result, err
 }
 
-func (client *BoundedClient) Settle(ctx context.Context, request *stationv1.SettleRequest, options ...grpc.CallOption) (response *stationv1.SettleResponse, err error) {
-	err = client.call(ctx, request, func() error { response, err = client.client.Settle(ctx, request, options...); return err })
-	return response, err
+func (client *BoundedClient) Claim(ctx context.Context, exclude []uint64, limit int) (packets []extension.Packet, err error) {
+	err = client.call(ctx, uint64(2+8*len(exclude)), func() error {
+		packets, err = client.client.Claim(ctx, exclude, limit)
+		return err
+	})
+	return packets, err
 }
 
-func (client *BoundedClient) GetCapacity(ctx context.Context, request *stationv1.GetCapacityRequest, options ...grpc.CallOption) (response *stationv1.GetCapacityResponse, err error) {
-	err = client.call(ctx, request, func() error { response, err = client.client.GetCapacity(ctx, request, options...); return err })
-	return response, err
+func (client *BoundedClient) Settle(ctx context.Context, sequences []uint64) (err error) {
+	return client.call(ctx, uint64(1+8*len(sequences)), func() error { return client.client.Settle(ctx, sequences) })
+}
+
+func (client *BoundedClient) Capacity(ctx context.Context) (capacityBytes, databaseBytes uint64, err error) {
+	err = client.call(ctx, 0, func() error {
+		capacityBytes, databaseBytes, err = client.client.Capacity(ctx)
+		return err
+	})
+	return capacityBytes, databaseBytes, err
 }

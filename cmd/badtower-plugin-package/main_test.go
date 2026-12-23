@@ -19,11 +19,11 @@ func TestDescriptorBindsActualBinaryDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := run([]string{
-		"descriptor", "--plugin-id", "licoarc.candidate", "--artifact-version", "0.1.0",
-		"--configuration-schema", "badtower.licoarc-candidate.config.v1", "--local-state-schema", "badtower.licoarc-candidate.state.v1",
-		"--protocol-identity", "licoarc.protocol-line.v1", "--protocol-line", "licoarc.v1",
-		"--protocol-lifecycle", "Candidate", "--listener-transport", "licoarc.https-transport.v1",
-		"--binary", binaryPath, "--binary-archive-path", "bin/badtower-licoarc-candidate", "--output", outputPath,
+		"descriptor", "--plugin-id", "licoarc.mailbox", "--artifact-version", "0.1.0",
+		"--configuration-schema", "badtower.licoarc-mailbox.config.v1", "--local-state-schema", "badtower.licoarc-mailbox.state.v1",
+		"--protocol-identity", "licoarc.mailbox.v1", "--protocol-line", "licoarc.mailbox.v1",
+		"--protocol-lifecycle", "Candidate", "--listener-transport", "licoarc.mailbox.v1",
+		"--binary", binaryPath, "--binary-archive-path", "bin/badtower-licoarc-mailbox", "--output", outputPath,
 		"--max-concurrent-calls", "64", "--max-queued-calls", "256", "--max-request-bytes", "524288",
 		"--max-state-bytes", "1073741824", "--max-metric-series", "32",
 	})
@@ -39,7 +39,7 @@ func TestDescriptorBindsActualBinaryDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(binary)
-	if descriptor.Binary.SHA256 != hex.EncodeToString(digest[:]) || descriptor.ExternalProtocol.Line != "licoarc.v1" {
+	if descriptor.Binary.SHA256 != hex.EncodeToString(digest[:]) || descriptor.ExternalProtocol.Line != "licoarc.mailbox.v1" {
 		t.Fatalf("descriptor=%#v", descriptor)
 	}
 }
