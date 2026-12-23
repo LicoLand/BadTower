@@ -18,7 +18,7 @@ import (
 )
 
 // errWSProtocol marks a WebSocket-level violation; the session maps it to
-// close 1002 like the mainline's malformed path.
+// close 1002.
 var errWSProtocol = errors.New("websocket: protocol violation")
 
 // errWSClosed refuses new data writes once closure has begun.
@@ -59,7 +59,7 @@ func (s *Server) ServeWebSocket(ctx context.Context, listener net.Listener) erro
 }
 
 // upgrade completes the RFC 6455 handshake and answers the negotiated
-// licoarc.mailbox.v1 subprotocol like the mainline's accept().
+// licoarc.mailbox.v1 subprotocol.
 func upgrade(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {

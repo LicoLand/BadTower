@@ -28,9 +28,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credential and `btr1` revocation minting, and native contract harness
   commands (`native <version|reserve|submit|claim|settle|capacity>` and
   `revoke`).
-- Shared 16-case native-contract conformance suite under
-  `internal/conformance` consuming `test/conformance/*.json` synced from the
-  BadTower.js mainline.
+- A 16-case native-contract conformance suite under `internal/conformance`
+  using the HTTP request and response fixtures in `test/conformance/*.json`.
 - Deterministic `badtower.node-package.v1` archives binding
   `badtower.station-mailbox.store.v1`, canonical manifests, detached Ed25519
   signing, and bounded independent verification.
@@ -50,10 +49,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Replace the integrated HTTP relay path with the native mailbox contract as
   the sole production communication surface.
-- Rebase the native Station implementation onto the mainline mailbox
-  contract: `cmd/badtower` listener wiring, `badtower.station.config.v1`,
-  `badtowerctl` verbs, and all documentation now target the mailbox HTTP
-  surface.
+- Update the `cmd/badtower` listener, `badtower.station.config.v1`,
+  `badtowerctl` verbs, and documentation to use the mailbox HTTP contract.
 - Complete the production migration to Go and remove the superseded runtime,
   package metadata, tests, verification tools, and integrated compatibility
   surface.
@@ -80,25 +77,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `extension.ErrUnavailable`) instead of the stable `403` refusal, so the
   plugin never caches a transient fault as revocation and unsettled
   packets are redelivered after recovery.
-- A storage fault Pebble declares fatal — a WAL or manifest write/sync
-  failure — is latched instead of terminating the process through
+- A fatal Pebble storage fault (a WAL or manifest write/sync failure)
+  is latched instead of terminating the process through
   Pebble's default logger: the faulting request and every later store
   operation report transient storage failure until a supervised restart
   reopens the store.
 - The `licoarc.mailbox.v1` WebSocket close path interrupts a write blocked
-  on a stalled peer — revocation and supersession always tear the socket
-  down — rejects queued writes once closure begins, and drops the
+  on a stalled peer, rejects queued writes once closure begins, and drops the
   transport outright when an in-flight frame could not finish cleanly.
+  Revocation and supersession both tear down the socket.
   Revocation detection runs on its own station poll, so a delivery write
   blocked on a peer that stopped reading can never hide a revoke.
 - The plugin CLI accepts `--station-socket` for unix-mode station
   listeners and rejects unsupported `--station-endpoint` forms before the
-  listener opens — query or fragment URLs, and `https` endpoints paired
-  with a cleartext unix socket. TCP endpoints keep the default transport,
+  listener opens, including query or fragment URLs and `https` endpoints
+  paired with a cleartext unix socket. TCP endpoints keep the default transport,
   preserving proxy support.
 - The WebSocket frame parser enforces minimal extended-length encodings
-  and validates close payloads — reserved status 1015 and non-UTF-8 close
-  reasons included — so malformed frames reach the existing protocol-error
+  and validates close payloads, including reserved status 1015 and non-UTF-8
+  close reasons, so malformed frames reach the existing protocol-error
   path.
 - The `licoarc.mailbox.v1` plugin reassembles fragmented WebSocket messages,
   answers ping and absorbs pong, and serializes every data and control write;
@@ -118,8 +115,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `badtower.station-core.store.v2`.
 - Candidate Station Cluster realization (`internal/stationcluster`,
   `internal/clusterapi`, `internal/acceptance`), including bounded etcd/raft,
-  ReadIndex routing, mTLS peers, and the capacity profile fixtures; a
-  mailbox-semantics cluster route is tracked separately.
+  ReadIndex routing, mTLS peers, and the capacity profile fixtures.
 - Station overview web surface (`web/station-overview`) bound to the removed
   cluster and operator API.
 - Exact LicoArc Candidate adapter over HTTP/2/TLS 1.3 with the

@@ -1,21 +1,19 @@
 # Native contract conformance cases
 
-Implementation-neutral contract cases for the native mailbox contract
-(`docs/API.md`, `docs/NATIVE-CONTRACT.md`). Every case is data — a JSON
-document an implementation's own harness drives over HTTP — so the
-TypeScript mainline and the Go implementation share one source of truth
-for contract behavior. The cases say nothing about how the contract is
-implemented; they express requests and expected responses only.
+Each JSON case defines HTTP requests and expected responses for the
+[native mailbox contract](../../docs/COMPATIBILITY.md#native-station-contract).
+The [Go test harness](../../internal/conformance/conformance_test.go) runs
+the cases against an in-process Station.
 
 `schema` is `badtower-native-conformance/1`. A runner needs a live
 Station deployment (or an in-process equivalent) plus these injected
 values it owns locally:
 
-- `stationKey` — the 32-byte HMAC key, used to mint `btm1` credentials
+- `stationKey`: the 32-byte HMAC key used to mint `btm1` credentials
   and `btr1` revocation bodies;
-- `mailboxCapacityBytes` — the deployment's configured
-  `BADTOWER_MAILBOX_CAPACITY_BYTES`, for `capacity` expectations;
-- `plaintextAllowed` — whether the deployment serves plain HTTP; a case
+- `mailboxCapacityBytes`: the configured per-mailbox storage ceiling
+  for `capacity` expectations;
+- `plaintextAllowed`: whether the deployment serves plain HTTP; a case
   may declare `assumes.plaintextAllowed` and a runner whose deployment
   differs must skip that case (the suite currently only assumes
   `false`).

@@ -1,6 +1,6 @@
 // Package licoarcmailbox implements the licoarc.mailbox.v1 external plugin:
-// a WebSocket listener carrying the mainline's closed deterministic-CBOR
-// frame grammar onto the protocol-neutral BadTower mailbox native contract.
+// a WebSocket listener mapping closed deterministic-CBOR frames onto
+// the protocol-neutral BadTower mailbox native contract.
 //
 // Frame grammar (deterministic CBOR, unsigned-int labels in strictly
 // ascending order, closed label sets per type):
@@ -14,13 +14,10 @@
 //	server -> {0:19, 1:seq, 2:handle32, 3:packet}  deliver
 //	server -> {0:20}                               drained
 //
-// The plugin is a separately packaged process holding the same authority the
-// mainline in-process adapter holds at the station edge: it verifies btm1
-// upgrade credentials with the configured station key, then forwards the
-// caller's own credential on every native contract call — the packet surface
-// never sees a key. No protocol negotiation or translation exists beyond
-// this frame mapping; close codes, in-flight windows and outcome vocabulary
-// are the mainline's.
+// The plugin verifies btm1 upgrade credentials with the configured station
+// key, then forwards the caller's own credential on native requests. The
+// packet surface never sees the key. No protocol negotiation or translation
+// occurs beyond this frame mapping.
 package licoarcmailbox
 
 import (
@@ -47,7 +44,7 @@ const Subprotocol = "licoarc.mailbox.v1"
 const helloContext = "licoarc-mailbox-hello-v1"
 const maxOutstandingSends = 16
 
-// WebSocket close codes, exactly the mainline session's.
+// WebSocket close codes.
 const (
 	closeMalformed       = 1002
 	closePolicy          = 1008
@@ -60,7 +57,7 @@ const deliverPollInterval = 25 * time.Millisecond
 
 // Conn is the socket abstraction the session drives; tests may substitute.
 // Read returns one complete message payload and whether it is binary; the
-// session closes text messages with 1002 exactly like the mainline.
+// session closes text messages with 1002.
 type Conn interface {
 	Read() (payload []byte, binary bool, err error)
 	Write(payload []byte) error
@@ -99,8 +96,7 @@ func (s *Server) clientFor(bearer string) extension.StationClient {
 	return extension.NewClient(s.endpoint, bearer, s.httpClient)
 }
 
-// revoke tombstones a mailbox the station refused; later upgrades for it
-// fail at the gate exactly like the mainline edge's canBind check.
+// revoke caches a stable refusal so later upgrades fail before binding.
 func (s *Server) revoke(mailboxID [16]byte) {
 	s.mu.Lock()
 	s.tombstones[mailboxID] = struct{}{}
@@ -150,7 +146,7 @@ func (s *Server) verifyBearer(r *http.Request) (*admission, bool) {
 // handler is the plugin's edge equivalent: GET /v1/mailbox with the
 // licoarc.mailbox.v1 subprotocol and a verified btm1 credential. An expired
 // credential admits only an already-bound mailbox; a mailbox the station
-// tombstoned refuses outright — the mainline canBind check.
+// tombstoned is always refused.
 func (s *Server) handler(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/mailbox" {
@@ -215,8 +211,6 @@ type Session struct {
 	closeOnce sync.Once
 }
 
-// serve runs one connection through challenge/hello/ready then the frame
-// loop, byte-for-byte the mainline session semantics.
 func (s *Server) serve(ctx context.Context, conn Conn, adm *admission, client extension.StationClient) {
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	sess := &Session{
@@ -323,8 +317,7 @@ func (sess *Session) close(code int) {
 	})
 }
 
-// send writes one station frame; a failed write drops the socket like the
-// mainline's 1011 path, leaving stored packets for the next connection.
+// A failed write drops the socket, leaving unsettled packets for redelivery.
 func (sess *Session) send(f stationFrame) bool {
 	sess.writeMu.Lock()
 	err := sess.conn.Write(encodeStationFrame(f))
@@ -388,8 +381,6 @@ func (sess *Session) readLoop(ctx context.Context) {
 	}
 }
 
-// submit stores one packet and answers one result frame with the mainline
-// outcome/failure-class vocabulary.
 func (sess *Session) submit(ctx context.Context, f clientFrame) {
 	defer func() {
 		sess.mu.Lock()
@@ -445,9 +436,8 @@ func (sess *Session) watchRevocation(ctx context.Context) {
 	}
 }
 
-// deliver replays unsettled packets into the socket's in-flight window and
-// emits drained once the mailbox has nothing left — the mainline fill()
-// semantics driven by a poll since the store lives in another process.
+// deliver polls the out-of-process store for unsettled packets, fills the
+// socket's in-flight window and emits drained when the mailbox is empty.
 func (sess *Session) deliver(ctx context.Context) {
 	for {
 		sess.mu.Lock()

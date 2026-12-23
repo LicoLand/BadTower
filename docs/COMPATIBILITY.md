@@ -104,9 +104,7 @@ deliver/ack/drained) with Ed25519 hello binding. It forwards the caller's own
 credential on every native contract call and holds only the station key for
 credential verification. It accepts no alternate line, translation, or
 downgrade. This implemented source boundary is not production-admitted,
-published, supported, or operated while Native Excellence remains open.
-
-A2A, ACP, and MCP remain unimplemented optional plans.
+published, supported, or operated.
 
 ## Versioning
 

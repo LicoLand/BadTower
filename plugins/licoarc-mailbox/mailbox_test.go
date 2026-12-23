@@ -1,10 +1,5 @@
 package licoarcmailbox
 
-// The mainline licoarc.mailbox.v1 test suite ported to Go: the same frame
-// encodings, close codes and session semantics as mailbox.test.ts, driven
-// over real WebSocket connections against a real mailbox store behind the
-// native HTTP contract.
-
 import (
 	"bufio"
 	"bytes"
@@ -32,8 +27,7 @@ import (
 
 // ---- fixtures -----------------------------------------------------------
 
-// stationFixture runs an in-process mailbox store behind the native
-// contract, like the mainline suite's Cloudflare test environment.
+// stationFixture serves the native HTTP contract over a real mailbox store.
 func stationFixture(t *testing.T) (endpoint string, key []byte) {
 	t.Helper()
 	key = bytes.Repeat([]byte{7}, 32)
@@ -191,7 +185,7 @@ func upgradeHeaders(token string) map[string]string {
 	}
 }
 
-// connect mirrors the mainline connect(): upgrade plus subprotocol echo.
+// connect checks the WebSocket upgrade and subprotocol echo.
 func connect(t *testing.T, addr, token string) (*wsTestConn, int) {
 	t.Helper()
 	status, headers, conn, r := dialUpgrade(t, addr, upgradeHeaders(token))
@@ -343,7 +337,7 @@ func isDeliver(ev wsEvent) bool { return ev.frame != nil && ev.frame.kind == fra
 func isDrained(ev wsEvent) bool { return ev.frame != nil && ev.frame.kind == frameDrained }
 func isClose(ev wsEvent) bool   { return ev.frame == nil }
 
-// ready mirrors the mainline ready(): CHALLENGE → HELLO → READY.
+// ready completes the challenge, hello and ready exchange.
 func ready(t *testing.T, addr, token string, dev testDevice) (*wsTestConn, []byte) {
 	t.Helper()
 	conn, status := connect(t, addr, token)

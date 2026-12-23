@@ -1,5 +1,4 @@
-// Minimal deterministic-CBOR codec for the mailbox transport v1 frame
-// grammar, byte-for-byte the mainline codec contract.
+// Minimal deterministic-CBOR codec for the mailbox transport v1 frame grammar.
 //
 // Admitted: definite shortest unsigned integers, definite byte strings,
 // definite arrays, and unsigned-key maps in strictly ascending label order.

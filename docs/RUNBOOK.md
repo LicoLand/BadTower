@@ -174,8 +174,8 @@ descriptor and archive. A successful local receipt is not publication.
 
 ## LicoArc mailbox plugin
 
-The plugin is a separate process and remains production-quarantined while the
-Native Excellence Gate is open. Focused verification is:
+The plugin runs in a separate process and is not admitted for production.
+Focused verification is:
 
 ```sh
 go test -race ./plugins/licoarc-mailbox/...

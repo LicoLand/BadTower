@@ -119,8 +119,8 @@ type Store struct {
 
 // Options configures one Store.
 type Options struct {
-	// CapacityBytes is the per-mailbox storage ceiling. Values <= 0 select a
-	// 1 GiB default, matching the mainline fallback.
+	// CapacityBytes is the per-mailbox storage ceiling. Nonpositive values
+	// select the default capacity of one decimal gigabyte.
 	CapacityBytes int64
 	// Now returns the current unix time in seconds; nil uses time.Now.
 	Now func() int64

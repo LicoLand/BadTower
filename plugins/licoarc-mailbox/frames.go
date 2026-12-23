@@ -1,14 +1,11 @@
-// Mailbox transport v1 frame codec: eight deterministic-CBOR closed maps
-// over the canonical codec, byte-for-byte the mainline
-// licoarc.mailbox.v1 grammar. Label 0 is the frame type; every other label
-// is closed per type — an unknown, duplicate, unordered or wrongly-sized
-// member, or any trailing byte, rejects the whole frame.
+// The licoarc.mailbox.v1 grammar defines eight closed deterministic-CBOR
+// maps. Label 0 is the frame type. An unknown, duplicate, unordered or
+// wrongly sized member, or any trailing byte, rejects the whole frame.
 package licoarcmailbox
 
 const (
-	// maxPacketBytes is the mainline MAX_PACKET_BYTES packet ceiling.
 	maxPacketBytes = 524288
-	// maxFrameBytes is the mainline MAX_FRAME_BYTES wire ceiling.
+	// The frame ceiling includes room for the CBOR envelope.
 	maxFrameBytes = maxPacketBytes + 128
 )
 
@@ -25,7 +22,7 @@ const (
 	frameDrained   = 20
 )
 
-// Result outcome and failure-class vocabulary, exactly the mainline's.
+// Result outcome and failure-class vocabulary.
 const (
 	outcomeAccepted  = 0
 	outcomeRejected  = 1
@@ -132,8 +129,7 @@ func requireLabels(m map[uint64][]byte, allowed ...uint64) error {
 	return nil
 }
 
-// decodeClientFrame decodes one hello/send/ack frame, rejecting every
-// deviation the mainline codec rejects.
+// decodeClientFrame accepts only the closed hello, send and ack maps.
 func decodeClientFrame(buf []byte) (clientFrame, error) {
 	m, err := entries(buf)
 	if err != nil {
@@ -306,8 +302,6 @@ func encodeClientFrame(f clientFrame) []byte {
 	return w.out
 }
 
-// encodeStationFrame encodes one station-direction frame, byte-for-byte the
-// mainline encoder's output.
 func encodeStationFrame(f stationFrame) []byte {
 	w := &cborWriter{}
 	switch f.kind {
