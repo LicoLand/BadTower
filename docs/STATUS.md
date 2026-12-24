@@ -49,7 +49,7 @@ operation.
 - Focused extension tests verify closed descriptors, request/concurrency queue
   budgets, direct-native non-interference, deterministic package creation,
   detached Ed25519 verification, and tamper rejection.
-- Focused Cordinary mailbox plugin tests verify the `licoarc.mailbox.v1`
+- Focused Cordinary (formerly LicoArc) mailbox plugin tests verify the `licoarc.mailbox.v1`
   upgrade gate, the deterministic-CBOR frame grammar and its rejections, the
   Ed25519 hello binding, the outcome/failure-class mapping, the bounded send
   window, redelivery, and the close-code vocabulary.

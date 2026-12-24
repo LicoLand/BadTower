@@ -174,7 +174,7 @@ descriptor and archive. A successful local receipt is not publication.
 
 ## Cordinary mailbox plugin
 
-The plugin runs in a separate process and is not admitted for production.
+The Cordinary (formerly LicoArc) mailbox plugin runs in a separate process and is not admitted for production.
 Focused verification is:
 
 ```sh
