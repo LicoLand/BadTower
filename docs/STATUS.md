@@ -31,7 +31,7 @@ reported independently.
 | Station Instance acceptance | partial | The native HTTP conformance suite covers the mailbox contract, not capacity or recovery under load |
 | Station Cluster | removed | The service supports single-node operation only |
 | External Extension Contract | candidate, not production-admitted | Closed descriptor schema, minimal native client surface, bounded synthetic harnesses, independent deterministic package, detached signature, and digest-bound descriptor generation exist outside Core |
-| LicoArc mailbox plugin | candidate, not production-admitted | `plugins/licoarc-mailbox` serves `licoarc.mailbox.v1` in a separate process: a WebSocket listener carrying closed deterministic-CBOR frames (challenge/hello/ready, send/result, deliver/ack/drained) with Ed25519 hello binding, one active ready socket per mailbox, a bounded send window, and dedicated revoked/mismatch/supersession close behavior |
+| Cordinary mailbox plugin | candidate, not production-admitted | `plugins/licoarc-mailbox` serves `licoarc.mailbox.v1` in a separate process: a WebSocket listener carrying closed deterministic-CBOR frames (challenge/hello/ready, send/result, deliver/ack/drained) with Ed25519 hello binding, one active ready socket per mailbox, a bounded send window, and dedicated revoked/mismatch/supersession close behavior |
 | Endpoint-product adapter | rejected | No endpoint-specific account, identity, key, security, or product route belongs in BadTower |
 | Cross-protocol translation | rejected | No implicit translation or shared protocol state belongs in Core or between plugins |
 
@@ -49,7 +49,7 @@ operation.
 - Focused extension tests verify closed descriptors, request/concurrency queue
   budgets, direct-native non-interference, deterministic package creation,
   detached Ed25519 verification, and tamper rejection.
-- Focused LicoArc mailbox plugin tests verify the `licoarc.mailbox.v1`
+- Focused Cordinary mailbox plugin tests verify the `licoarc.mailbox.v1`
   upgrade gate, the deterministic-CBOR frame grammar and its rejections, the
   Ed25519 hello binding, the outcome/failure-class mapping, the bounded send
   window, redelivery, and the close-code vocabulary.

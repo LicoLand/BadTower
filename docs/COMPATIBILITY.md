@@ -94,7 +94,7 @@ Lifecycle and publication status are authoritative in
   external to Core and are not part of the mailbox native contract
   compatibility.
 
-## LicoArc mailbox plugin candidate
+## Cordinary mailbox plugin candidate
 
 The separately built `badtower-licoarc-mailbox` process serves exactly
 `licoarc.mailbox.v1`: a WebSocket listener requiring the `licoarc.mailbox.v1`
