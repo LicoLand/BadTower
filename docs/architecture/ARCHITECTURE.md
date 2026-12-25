@@ -19,7 +19,7 @@ flowchart LR
 ```
 
 The plugin arrow denotes native HTTP requests, not a Core import.
-The `licoarc.mailbox.v1` adapter is a separately packaged candidate,
+The `cordinary.mailbox.v1` adapter is a separately packaged candidate,
 not admitted for production. Native communication requires no plugin.
 
 ## Domain model
@@ -91,7 +91,7 @@ unchanged.
 
 ## Protocol plugin boundary
 
-The `licoarc.mailbox.v1` plugin owns its listener, WebSocket sessions,
+The `cordinary.mailbox.v1` plugin owns its listener, WebSocket sessions,
 deterministic-CBOR frame grammar, Ed25519 hello binding, and send window.
 It verifies the upgrade credential with the station key and forwards the
 caller's own credential on native requests. Core does not implement the
@@ -111,7 +111,7 @@ protocol-aware.
 | `internal/nodepackage` and `cmd/badtower-package` | Deterministic package, strict manifest, detached signature, bounded verification, and privacy-safe receipt |
 | `contracts/extension/v1`, `pkg/extension/v1`, and `tools/extension-harness` | External-only closed descriptor, minimal scoped client conventions, resource budgets, and synthetic isolation harness |
 | `internal/pluginpackage` and `cmd/badtower-plugin-package` | External package descriptor generation, deterministic archive, detached signature, bounded verification, and privacy-safe receipt |
-| `plugins/licoarc-mailbox` | Separate `licoarc.mailbox.v1` process: WebSocket listener, deterministic-CBOR frames, Ed25519 hello binding, and tests; absent from the Core dependency graph |
+| `plugins/cordinary-mailbox` | Separate `cordinary.mailbox.v1` process: WebSocket listener, deterministic-CBOR frames, Ed25519 hello binding, and tests; absent from the Core dependency graph |
 
 ## Native migration
 

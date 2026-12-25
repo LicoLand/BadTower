@@ -1,4 +1,4 @@
-package licoarcmailbox
+package cordinarymailbox
 
 import (
 	"bufio"
@@ -34,7 +34,7 @@ const closeWriteGrace = 100 * time.Millisecond
 
 // isMailboxUpgrade reports whether a request is this listener's
 // `/v1/mailbox` upgrade: a websocket upgrade carrying the
-// licoarc.mailbox.v1 subprotocol token.
+// cordinary.mailbox.v1 subprotocol token.
 func isMailboxUpgrade(r *http.Request) bool {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
@@ -59,7 +59,7 @@ func (s *Server) ServeWebSocket(ctx context.Context, listener net.Listener) erro
 }
 
 // upgrade completes the RFC 6455 handshake and answers the negotiated
-// licoarc.mailbox.v1 subprotocol.
+// cordinary.mailbox.v1 subprotocol.
 func upgrade(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {

@@ -174,12 +174,12 @@ descriptor and archive. A successful local receipt is not publication.
 
 ## Cordinary mailbox plugin
 
-The Cordinary (formerly LicoArc) mailbox plugin runs in a separate process and is not admitted for production.
+The Cordinary mailbox plugin runs in a separate process and is not admitted for production.
 Focused verification is:
 
 ```sh
-go test -race ./plugins/licoarc-mailbox/...
-go build -trimpath ./plugins/licoarc-mailbox/cmd/badtower-licoarc-mailbox
+go test -race ./plugins/cordinary-mailbox/...
+go build -trimpath ./plugins/cordinary-mailbox/cmd/badtower-cordinary-mailbox
 ```
 
 It runs with four flags: `--station-endpoint` (required; an absolute
@@ -194,7 +194,7 @@ verifies), and `--listen` (the WebSocket listen address). Unsupported
 endpoint forms are rejected before the listener opens. TCP endpoints keep
 the default transport, so `HTTP_PROXY`/`HTTPS_PROXY` deployments still
 reach the station. The listener requires the
-`licoarc.mailbox.v1` subprotocol and a verified `btm1` bearer credential;
+`cordinary.mailbox.v1` subprotocol and a verified `btm1` bearer credential;
 the plugin forwards that caller credential on every native contract call.
 It holds no durable state of its own. Never place the
 station key, a credential, or private key material in the plugin package or a

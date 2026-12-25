@@ -4,7 +4,7 @@
 // definite arrays, and unsigned-key maps in strictly ascending label order.
 // Rejected: tags, text, floats, indefinite lengths, non-shortest integers,
 // duplicate or unordered labels, unsafe integers, and trailing bytes.
-package licoarcmailbox
+package cordinarymailbox
 
 import (
 	"encoding/binary"

@@ -35,7 +35,7 @@ Pebble-backed mailbox store behind the native HTTP contract with `btm1`
 admission and `btr1` revocation. The service runs on a single node.
 
 The repository also contains an isolated External Extension Contract and one
-separately built `licoarc.mailbox.v1` plugin. They are quarantined candidate
+separately built `cordinary.mailbox.v1` plugin. They are quarantined candidate
 source, absent from the Core dependency graph and not admitted for production.
 Verification, release, support, and operation are independent.
 See [current status](docs/STATUS.md).

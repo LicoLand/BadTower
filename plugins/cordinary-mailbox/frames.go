@@ -1,7 +1,7 @@
-// The licoarc.mailbox.v1 grammar defines eight closed deterministic-CBOR
+// The cordinary.mailbox.v1 grammar defines eight closed deterministic-CBOR
 // maps. Label 0 is the frame type. An unknown, duplicate, unordered or
 // wrongly sized member, or any trailing byte, rejects the whole frame.
-package licoarcmailbox
+package cordinarymailbox
 
 const (
 	maxPacketBytes = 524288

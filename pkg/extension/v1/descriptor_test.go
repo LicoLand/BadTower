@@ -46,13 +46,13 @@ func TestDescriptorRejectsBudgetAndScopeWidening(t *testing.T) {
 
 func validDescriptor() Descriptor {
 	return Descriptor{
-		SchemaVersion: SchemaVersion, PluginID: "licoarc.mailbox", ArtifactVersion: "0.1.0-candidate",
-		ConfigurationSchema: "badtower.licoarc-mailbox.config.v1", LocalStateSchema: "badtower.licoarc-mailbox.state.v1",
-		ExternalProtocol: ExternalProtocol{Identity: "licoarc.mailbox.v1", Line: "licoarc.mailbox.v1", Lifecycle: "Candidate"},
+		SchemaVersion: SchemaVersion, PluginID: "cordinary.mailbox", ArtifactVersion: "0.1.0-candidate",
+		ConfigurationSchema: "badtower.cordinary-mailbox.config.v1", LocalStateSchema: "badtower.cordinary-mailbox.state.v1",
+		ExternalProtocol: ExternalProtocol{Identity: "cordinary.mailbox.v1", Line: "cordinary.mailbox.v1", Lifecycle: "Candidate"},
 		Contract:         ContractRange{Minimum: DescriptorContractVersion, Maximum: DescriptorContractVersion},
 		Listener:         Listener{Owner: "external-plugin", Transport: "websocket"},
 		NativeScope:      NativeScope{NamespaceMode: NamespaceModeCallerMailbox, CredentialMode: CredentialModeCallerBTM1},
 		Budgets:          Budgets{MaxConcurrentCalls: 128, MaxQueuedCalls: 1024, MaxRequestBytes: 524288, MaxStateBytes: 1 << 30, MaxMetricSeries: 32},
-		Binary:           Binary{Path: "bin/badtower-licoarc-mailbox", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		Binary:           Binary{Path: "bin/badtower-cordinary-mailbox", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 	}
 }

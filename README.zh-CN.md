@@ -29,7 +29,7 @@ payload、协议内容、key、credential、endpoint identifier、machine identi
 承载原生 HTTP 契约与 `btm1` 准入、`btr1` 撤销。服务以单节点方式运行。
 
 仓库也包含隔离的 External Extension Contract 与一个独立构建的
-`licoarc.mailbox.v1` 插件。两者都是隔离候选源码，不进入 Core 依赖图，也未获
+`cordinary.mailbox.v1` 插件。两者都是隔离候选源码，不进入 Core 依赖图，也未获
 生产准入。验证、发布、支持与运营相互独立，不能互相推导。
 详见[当前状态](docs/STATUS.md)。
 

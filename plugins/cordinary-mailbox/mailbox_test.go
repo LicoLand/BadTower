@@ -1,4 +1,4 @@
-package licoarcmailbox
+package cordinarymailbox
 
 import (
 	"bufio"
