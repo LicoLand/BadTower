@@ -95,7 +95,7 @@ bounded, versioned, backed up, restored, and retired by exactly one plugin.
 _Avoid_: Core state extension, shared protocol database
 
 **Cordinary Compatibility Plugin**:
-The external process for Cordinary (formerly LicoArc) that serves `licoarc.mailbox.v1` and maps its
+The external process for Cordinary that serves `cordinary.mailbox.v1` and maps its
 WebSocket frames to the native mailbox contract.
 _Avoid_: Station Core, protocol authority
 

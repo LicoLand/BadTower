@@ -20,7 +20,7 @@ func TestCoreFirewallImportGraph(t *testing.T) {
 		t.Fatalf("go list: %v", err)
 	}
 	for _, forbidden := range []string{
-		"/plugins/", "/pkg/extension/", "/internal/pluginpackage", "licoarc-mailbox",
+		"/plugins/", "/pkg/extension/", "/internal/pluginpackage", "cordinary-mailbox",
 	} {
 		if strings.Contains(string(output), forbidden) {
 			t.Fatalf("native Station dependency graph contains %q", forbidden)
@@ -31,7 +31,7 @@ func TestCoreFirewallImportGraph(t *testing.T) {
 func TestPackageBoundaryBuildsSeparateProcesses(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	for _, target := range []string{"./cmd/badtower", "./plugins/licoarc-mailbox/cmd/badtower-licoarc-mailbox"} {
+	for _, target := range []string{"./cmd/badtower", "./plugins/cordinary-mailbox/cmd/badtower-cordinary-mailbox"} {
 		command := exec.Command("go", "list", "-f", "{{.Name}}", target)
 		command.Dir = root
 		output, err := command.Output()
@@ -72,8 +72,8 @@ func TestNativeExcellenceSourceBoundary(t *testing.T) {
 func TestRuntimeDependencyAbsence(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	forbidden := []string{"LicoArc/", "licoarc.bundle", "conformance/v1/transport"}
-	adapterRoot := filepath.Join(root, "plugins", "licoarc-mailbox")
+	forbidden := []string{"Cordinary/", "cordinary.bundle", "conformance/v1/transport"}
+	adapterRoot := filepath.Join(root, "plugins", "cordinary-mailbox")
 	matches := []string{}
 	err := filepath.WalkDir(adapterRoot, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {

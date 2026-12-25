@@ -1,11 +1,11 @@
-// Package licoarcmailbox implements the licoarc.mailbox.v1 external plugin:
+// Package cordinarymailbox implements the cordinary.mailbox.v1 external plugin:
 // a WebSocket listener mapping closed deterministic-CBOR frames onto
 // the protocol-neutral BadTower mailbox native contract.
 //
 // Frame grammar (deterministic CBOR, unsigned-int labels in strictly
 // ascending order, closed label sets per type):
 //
-//	client -> {0:1, 1:key32, 2:sig64}              hello: Ed25519 device key + signature over "licoarc-mailbox-hello-v1"‖nonce
+//	client -> {0:1, 1:key32, 2:sig64}              hello: Ed25519 device key + signature over "cordinary-mailbox-hello-v1"‖nonce
 //	client -> {0:2, 1:reqId, 2:handle32, 3:packet} send
 //	client -> {0:3, 1:seq}                         ack
 //	server -> {0:16, 1:nonce32}                    challenge
@@ -18,7 +18,7 @@
 // key, then forwards the caller's own credential on native requests. The
 // packet surface never sees the key. No protocol negotiation or translation
 // occurs beyond this frame mapping.
-package licoarcmailbox
+package cordinarymailbox
 
 import (
 	"context"
@@ -39,9 +39,9 @@ import (
 
 // Subprotocol is the frozen external protocol line and the only admitted
 // Sec-WebSocket-Protocol token.
-const Subprotocol = "licoarc.mailbox.v1"
+const Subprotocol = "cordinary.mailbox.v1"
 
-const helloContext = "licoarc-mailbox-hello-v1"
+const helloContext = "cordinary-mailbox-hello-v1"
 const maxOutstandingSends = 16
 
 // WebSocket close codes.
@@ -144,7 +144,7 @@ func (s *Server) verifyBearer(r *http.Request) (*admission, bool) {
 }
 
 // handler is the plugin's edge equivalent: GET /v1/mailbox with the
-// licoarc.mailbox.v1 subprotocol and a verified btm1 credential. An expired
+// cordinary.mailbox.v1 subprotocol and a verified btm1 credential. An expired
 // credential admits only an already-bound mailbox; a mailbox the station
 // tombstoned is always refused.
 func (s *Server) handler(ctx context.Context) http.HandlerFunc {

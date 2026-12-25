@@ -1,4 +1,4 @@
-// badtower-licoarc-mailbox is the licoarc.mailbox.v1 external plugin: a
+// badtower-cordinary-mailbox is the cordinary.mailbox.v1 external plugin: a
 // WebSocket listener bridging the closed deterministic-CBOR frame grammar to
 // the BadTower mailbox native contract.
 package main
@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	licoarcmailbox "github.com/LicoLand/BadTower/plugins/licoarc-mailbox"
+	cordinarymailbox "github.com/LicoLand/BadTower/plugins/cordinary-mailbox"
 )
 
 func main() {
@@ -53,7 +53,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return licoarcmailbox.NewServer(*endpoint, stationKey, httpClient).ServeWebSocket(ctx, listener)
+	return cordinarymailbox.NewServer(*endpoint, stationKey, httpClient).ServeWebSocket(ctx, listener)
 }
 
 // stationHTTPClient validates the endpoint form and builds the transport

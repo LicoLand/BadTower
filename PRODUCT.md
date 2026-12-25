@@ -69,7 +69,7 @@ state, resource budget, metrics, tests, artifact, version, release, support,
 and operation facts. It maps one exact external protocol contract onto the
 fixed Native Station Contract.
 
-The `licoarc.mailbox.v1` plugin maps WebSocket frames to native mailbox
+The `cordinary.mailbox.v1` plugin maps WebSocket frames to native mailbox
 operations. It is a separate candidate process, not part of Core.
 
 ## External protocol ownership

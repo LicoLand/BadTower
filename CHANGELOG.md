@@ -36,8 +36,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - External Extension Contract v1 with a closed descriptor, minimal scoped
   native client conventions, bounded synthetic harnesses, and a deterministic
   independently signed plugin package.
-- Separately built `badtower-licoarc-mailbox` plugin serving exactly
-  `licoarc.mailbox.v1`: a WebSocket listener carrying closed
+- Separately built `badtower-cordinary-mailbox` plugin serving exactly
+  `cordinary.mailbox.v1`: a WebSocket listener carrying closed
   deterministic-CBOR frames (challenge/hello/ready, send/result,
   deliver/ack/drained) with Ed25519 hello binding and `btm1` upgrade
   admission.
@@ -82,7 +82,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Pebble's default logger: the faulting request and every later store
   operation report transient storage failure until a supervised restart
   reopens the store.
-- The `licoarc.mailbox.v1` WebSocket close path interrupts a write blocked
+- The `cordinary.mailbox.v1` WebSocket close path interrupts a write blocked
   on a stalled peer, rejects queued writes once closure begins, and drops the
   transport outright when an in-flight frame could not finish cleanly.
   Revocation and supersession both tear down the socket.
@@ -97,7 +97,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and validates close payloads, including reserved status 1015 and non-UTF-8
   close reasons, so malformed frames reach the existing protocol-error
   path.
-- The `licoarc.mailbox.v1` plugin reassembles fragmented WebSocket messages,
+- The `cordinary.mailbox.v1` plugin reassembles fragmented WebSocket messages,
   answers ping and absorbs pong, and serializes every data and control write;
   it detects revocation while the delivery window is full, caches only
   confirmed revocations, closes on unconfirmed settlement so the packet is
@@ -107,7 +107,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Integrated HTTP relay routes, compile-time transport adapter registry, and
   bbolt store identity `badtower.station-store.v1`.
-- Retired data path `data/badtower.db` and all integrated LicoArc-shaped
+- Retired data path `data/badtower.db` and all integrated protocol-shaped
   configuration, validation, and documentation.
 - Superseded queue-lease gRPC native contract `badtower.station.v1` and its
   protobuf surface (`api/`, `gen/`, `internal/stationcore`,
@@ -118,9 +118,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ReadIndex routing, mTLS peers, and the capacity profile fixtures.
 - Station overview web surface (`web/station-overview`) bound to the removed
   cluster and operator API.
-- Exact LicoArc Candidate adapter over HTTP/2/TLS 1.3 with the
-  `licoarc.https-transport.v1` carrier, superseded by the
-  `licoarc.mailbox.v1` external plugin.
+- Exact Cordinary Candidate adapter over HTTP/2/TLS 1.3, superseded by the
+  `cordinary.mailbox.v1` external plugin.
 - Bearer-token namespace authentication and separate health and metrics
   listeners; `btm1` scoped credentials now admit `/v1/native/*` calls and
   `/healthz` is served on the contract listener.
