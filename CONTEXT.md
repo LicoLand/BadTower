@@ -16,7 +16,7 @@ The single BadTower runtime that directly implements the Native Station
 Contract, durable opaque transport, scheduling, pressure control, health,
 packaging, and single-node operation. It has no external protocol
 implementation, registry, loader, or supervisor.
-_Avoid_: plugin host, LicoArc runtime, agent server
+_Avoid_: plugin host, Cordinary runtime, agent server
 
 **Native Station Contract**:
 The versioned, protocol-neutral BadTower service contract for Reserve, Submit,
@@ -94,8 +94,8 @@ Protocol-specific state stored outside Station state, absent by default and
 bounded, versioned, backed up, restored, and retired by exactly one plugin.
 _Avoid_: Core state extension, shared protocol database
 
-**LicoArc Compatibility Plugin**:
-The external process that serves `licoarc.mailbox.v1` and maps its
+**Cordinary Compatibility Plugin**:
+The external process for Cordinary (formerly LicoArc) that serves `licoarc.mailbox.v1` and maps its
 WebSocket frames to the native mailbox contract.
 _Avoid_: Station Core, protocol authority
 

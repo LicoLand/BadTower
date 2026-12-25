@@ -172,9 +172,9 @@ binary so the SHA-256 field cannot become stale. Keep config, credentials,
 signing keys, state roots, runtime data, and protocol corpora outside the
 descriptor and archive. A successful local receipt is not publication.
 
-## LicoArc mailbox plugin
+## Cordinary mailbox plugin
 
-The plugin runs in a separate process and is not admitted for production.
+The Cordinary (formerly LicoArc) mailbox plugin runs in a separate process and is not admitted for production.
 Focused verification is:
 
 ```sh
