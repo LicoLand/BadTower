@@ -8,11 +8,10 @@ const ZeroOID = "0000000000000000000000000000000000000000"
 var (
 	LongLived = map[string]struct{}{
 		"nightly": {},
-		"stable":  {},
 		"release": {},
 	}
-	retired  = map[string]struct{}{"main": {}, "master": {}}
-	upstream = map[string]string{"stable": "nightly", "release": "stable"}
+	retired  = map[string]struct{}{"main": {}, "master": {}, "stable": {}}
+	upstream = map[string]string{"release": "nightly"}
 )
 
 type Repository struct {
@@ -111,7 +110,7 @@ func VerifyTopology(input TopologyInput) Decision {
 	}
 	mergedHead := parents[1]
 	if input.Branch == "nightly" {
-		for _, protected := range []string{"stable", "release"} {
+		for _, protected := range []string{"release"} {
 			tip, err := input.BranchTip(protected)
 			if err == nil && tip != "" && input.IsAncestor(mergedHead, tip) {
 				return Decision{Code: "nightly-source-protected"}

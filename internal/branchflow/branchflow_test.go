@@ -11,11 +11,12 @@ func TestEvaluate(t *testing.T) {
 		head     string
 	}{
 		{"temporary to nightly", true, "nightly", "agent/security-review"},
-		{"nightly to stable", true, "stable", "nightly"},
-		{"stable to release", true, "release", "stable"},
-		{"stable to nightly", false, "nightly", "stable"},
-		{"temporary to stable", false, "stable", "agent/security-review"},
-		{"nightly to release", false, "release", "nightly"},
+		{"nightly to release", true, "release", "nightly"},
+		{"release to nightly", false, "nightly", "release"},
+		{"temporary to release", false, "release", "agent/security-review"},
+		{"temporary to retired stable", false, "stable", "agent/security-review"},
+		{"retired stable to nightly", false, "nightly", "stable"},
+		{"retired stable to release", false, "release", "stable"},
 		{"temporary to retired main", false, "main", "agent/security-review"},
 		{"retired main to nightly", false, "nightly", "main"},
 	}
@@ -58,7 +59,6 @@ func TestVerifyTopology(t *testing.T) {
 	t.Parallel()
 	tips := map[string]string{
 		"nightly": "nightly-tip",
-		"stable":  "stable-tip",
 		"release": "release-tip",
 	}
 	cases := []struct {
@@ -68,11 +68,11 @@ func TestVerifyTopology(t *testing.T) {
 		parents  []string
 	}{
 		{"temporary merge", true, "nightly", []string{"before", "feature-tip"}},
-		{"nightly promotion", true, "stable", []string{"before", "nightly-tip"}},
-		{"stable promotion", true, "release", []string{"before", "stable-tip"}},
+		{"nightly promotion", true, "release", []string{"before", "nightly-tip"}},
 		{"direct commit", false, "nightly", []string{"before"}},
-		{"wrong stable source", false, "stable", []string{"before", "feature-tip"}},
-		{"wrong release source", false, "release", []string{"before", "nightly-tip"}},
+		{"retired stable branch", false, "stable", []string{"before", "nightly-tip"}},
+		{"wrong release source", false, "release", []string{"before", "feature-tip"}},
+		{"release back-merge to nightly", false, "nightly", []string{"before", "release-tip"}},
 	}
 	for _, testCase := range cases {
 		testCase := testCase

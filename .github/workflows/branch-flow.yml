@@ -2,9 +2,9 @@ name: Branch flow
 
 on:
   push:
-    branches: ["nightly", "stable", "release"]
+    branches: ["nightly", "release"]
   pull_request:
-    branches: ["nightly", "stable", "release"]
+    branches: ["nightly", "release"]
   workflow_dispatch:
 
 permissions:
